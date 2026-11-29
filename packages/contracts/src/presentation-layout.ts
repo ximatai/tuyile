@@ -1,3 +1,4 @@
+import { readExpressionCell } from "./presentation-expression.js";
 import { readPresentationChart } from "./presentation.js";
 import type {
   PresentationDocument,
@@ -22,6 +23,16 @@ export type SlideElement =
       color: string;
       bold?: boolean;
     };
+
+const textColumns = (text: string) =>
+  [...text].reduce(
+    (count, character) =>
+      count + (character.codePointAt(0)! > 0x2ff ? 1 : 0.59),
+    0,
+  );
+
+const visualCaption = { x: 0.78, y: 6.28, w: 11.7, h: 0.65 };
+const visualCaptionSize = 17;
 
 const palettes = {
   engineering: {
@@ -58,7 +69,16 @@ export function layoutPresentationSlide(
   const dark = cover || section;
   const image = slide.imageSourceId;
   const chart = slide.chart;
-  const textWidth = chart || (cover && image) ? 5.7 : image ? 5.0 : 11.7;
+  const wideVisual =
+    slide.expression?.focus?.kind === "visual" &&
+    slide.body.length <= 2 &&
+    slide.body.every(
+      (line) =>
+        !line.includes("\n") &&
+        textColumns(line) <= (visualCaption.w * 72) / visualCaptionSize,
+    );
+  const textWidth =
+    chart || (cover && image) ? 5.7 : image && !wideVisual ? 5.0 : 11.7;
   const elements: SlideElement[] = [];
   if (image) {
     elements.push({
@@ -66,7 +86,9 @@ export function layoutPresentationSlide(
       sourceId: image,
       box: cover
         ? { x: 6.8, y: 0.6, w: 5.75, h: 6.3 }
-        : { x: 6.1, y: 1.76, w: 6.45, h: 4.7 },
+        : wideVisual
+          ? { x: 0.78, y: 1.76, w: 11.7, h: slide.body.length ? 4.35 : 4.95 }
+          : { x: 6.1, y: 1.76, w: 6.45, h: 4.7 },
     });
   }
   if (chart) {
@@ -125,7 +147,18 @@ export function layoutPresentationSlide(
       (line) => line.length <= (media ? 36 : 56) && !line.includes("\n"),
     );
   const color = dark ? palette.tint : palette.secondary;
-  if (shortRows) {
+  const focused = layoutEvidenceFocus(slide, design?.materials ?? [], palette);
+  if (wideVisual && slide.body.length) {
+    elements.push({
+      kind: "text",
+      text: slide.body.join("\n"),
+      box: visualCaption,
+      fontSize: visualCaptionSize,
+      color,
+    });
+  } else if (focused) {
+    elements.push(...focused);
+  } else if (shortRows) {
     const rowHeight = media ? 0.8 : 0.94;
     const rowStep = media ? 0.9 : 1.03;
     for (const [index, line] of slide.body.entries())
@@ -160,6 +193,80 @@ export function layoutPresentationSlide(
   return { background: dark ? palette.dark : palette.light, elements };
 }
 
+function layoutEvidenceFocus(
+  slide: PresentationSlide,
+  materials: PresentationDocument["materials"],
+  palette: typeof palettes.engineering,
+): SlideElement[] | undefined {
+  const focus = slide.expression?.focus;
+  if (!focus || slide.layout !== "text") return undefined;
+  const text = (
+    value: string,
+    box: SlideBox,
+    fontSize: number,
+    bold = false,
+  ): SlideElement => ({
+    kind: "text",
+    text: value,
+    box,
+    fontSize,
+    bold,
+    color: bold ? palette.ink : palette.secondary,
+  });
+  const heading = { y: 2.05, h: 0.97 };
+  const result: SlideElement[] = [];
+  if (focus.kind === "metrics") {
+    const sources = new Map(materials.map((item) => [item.id, item]));
+    const cells = focus.cells.map((item) => readExpressionCell(item, sources));
+    if (!cells.every((item) => item !== undefined)) return undefined;
+    const width = (11.7 - (cells.length - 1) * 0.44) / cells.length;
+    cells.forEach((item, index) => {
+      const x = 0.78 + index * (width + 0.44);
+      result.push(
+        text(
+          item.value,
+          { x, w: width, y: 2.18, h: 1.05 },
+          Math.max(
+            24,
+            Math.min(52, Math.floor((width * 92) / item.value.length)),
+          ),
+          true,
+        ),
+      );
+      result.push(text(item.label, { x, w: width, y: 3.35, h: 0.94 }, 18));
+    });
+    if (slide.body.length)
+      result.push(
+        text(slide.body.join("\n"), { x: 0.78, y: 4.6, w: 11.7, h: 2.04 }, 21),
+      );
+    return result;
+  }
+  if (focus.kind === "comparison") {
+    focus.columns.forEach((column, index) => {
+      const x = 0.78 + index * 6.05;
+      result.push(text(column.label, { x, w: 5.65, ...heading }, 24, true));
+      result.push(
+        text(slide.body[column.point], { x, w: 5.65, y: 3.15, h: 3.28 }, 22),
+      );
+    });
+    return result;
+  }
+  if (focus.kind === "sequence") {
+    const width =
+      (11.7 - (focus.points.length - 1) * 0.36) / focus.points.length;
+    focus.points.forEach((point, index) => {
+      const x = 0.78 + index * (width + 0.36);
+      result.push(
+        text(String(index + 1), { x, w: width, ...heading }, 30, true),
+      );
+      result.push(
+        text(slide.body[point], { x, w: width, y: 3.18, h: 3.25 }, 21),
+      );
+    });
+    return result;
+  }
+}
+
 export function presentationPreflight(document: PresentationDocument) {
   return document.slides.flatMap((slide, index) => {
     const { elements } = layoutPresentationSlide(slide, index + 1, document);
@@ -169,11 +276,7 @@ export function presentationPreflight(document: PresentationDocument) {
         if (element.kind !== "text") return false;
         const columns = (element.box.w * 72) / element.fontSize;
         const lines = element.text.split("\n").reduce((total, line) => {
-          const length = [...line].reduce(
-            (count, character) =>
-              count + (character.codePointAt(0)! > 0x2ff ? 1 : 0.59),
-            0,
-          );
+          const length = textColumns(line);
           return total + Math.max(1, Math.ceil(length / columns));
         }, 0);
         return lines * element.fontSize * 1.16 > element.box.h * 72;
@@ -183,6 +286,7 @@ export function presentationPreflight(document: PresentationDocument) {
     if (slide.visualPrompt && !slide.imageSourceId && !slide.chart)
       issues.push("有待处理的配图建议");
     if (
+      slide.expression?.gaps?.length ||
       [slide.title, ...slide.body, slide.notes].some(
         (text) => text && /待确认|待补充|\bTBD\b/i.test(text),
       )

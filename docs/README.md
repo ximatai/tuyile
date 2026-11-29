@@ -21,4 +21,4 @@
 
 图片模型能力的依据与校准边界见[模型能力校准](model-capabilities.md)。
 
-工程计划状态统一由[当前能力与后续方向](delivery-roadmap.md)维护。当前没有活跃工程计划。[Agent 演示文稿](presentation-engineering-plan.md)和[图片创作治理](image-creation-governance.md)保留已交付范围和验收依据。
+工程计划状态统一由[当前能力与后续方向](delivery-roadmap.md)维护。当前实施[演示文稿表达与交付质量](presentation-quality-plan.md)。[Agent 演示文稿](presentation-engineering-plan.md)和[图片创作治理](image-creation-governance.md)保留已交付范围和验收依据。

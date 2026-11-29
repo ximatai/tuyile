@@ -29,6 +29,9 @@ import {
   presentationStyles,
   composePresentationRevision,
   presentationPreflight,
+  describeSlideEvidence,
+  hasProtectedPresentationVisual,
+  slideEvidence,
   presentationChartDrawing,
   type PresentationVersionSummary,
   type ImageTask,
@@ -828,6 +831,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       options={presentationImageRoles.map((value) => ({
                         value,
                         label: roleLabels[value],
+                        disabled:
+                          value !== "content" &&
+                          document.slides.some(
+                            (slide) =>
+                              slide.imageSourceId === item.id ||
+                              slide.expression?.evidence.some(
+                                (evidence) =>
+                                  evidence.kind === "image" &&
+                                  evidence.sourceId === item.id,
+                              ),
+                          ),
                       }))}
                       onChange={(role) =>
                         change({
@@ -1019,6 +1033,22 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           {activeSlide && (
             <section className="presentation-selected">
               <h3>{activeSlide.title}</h3>
+              {activeSlide.expression && (
+                <details>
+                  <summary>页面证据与资料缺口</summary>
+                  <ul>
+                    {describeSlideEvidence(
+                      activeSlide.expression,
+                      document.materials,
+                    ).map((item, index) => (
+                      <li key={index}>{item}</li>
+                    ))}
+                    {activeSlide.expression.gaps?.map((gap, index) => (
+                      <li key={`gap-${index}`}>待确认 · {gap}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <Checkbox
                 checked={!!activeSlide.locked}
                 disabled={busy}
@@ -1057,6 +1087,21 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                             slide.id === activeSlide.id
                               ? {
                                   ...slide,
+                                  ...(slide.expression && {
+                                    expression: {
+                                      ...slide.expression,
+                                      evidence:
+                                        slide.expression.evidence.filter(
+                                          (item) => item.sourceId !== id,
+                                        ),
+                                      ...((slide.imageSourceId === id ||
+                                        (slide.expression.focus?.kind ===
+                                          "metrics" &&
+                                          slide.expression.focus.cells.some(
+                                            (cell) => cell.sourceId === id,
+                                          ))) && { focus: undefined }),
+                                    },
+                                  }),
                                   sourceIds: slide.sourceIds.filter(
                                     (sourceId) => sourceId !== id,
                                   ),
@@ -1116,7 +1161,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 </Button>
                 <Button
                   type="button"
-                  disabled={busy || activeSlide.locked || !!activeSlide.chart}
+                  disabled={
+                    busy ||
+                    activeSlide.locked ||
+                    !!activeSlide.chart ||
+                    hasProtectedPresentationVisual(activeSlide)
+                  }
+                  title={
+                    hasProtectedPresentationVisual(activeSlide)
+                      ? "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。"
+                      : undefined
+                  }
                   onClick={() => setVisual(activeSlide)}
                 >
                   生成本页配图
@@ -1566,6 +1621,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               .join("、")}
           />
         )}
+        {proposed?.narrative && (
+          <p>
+            <strong>整稿主线　</strong>
+            {proposed.narrative}
+          </p>
+        )}
         {proposed && (
           <p>
             采用后的放映顺序：
@@ -1608,6 +1669,26 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 materials={document.materials}
                 style={proposed?.style}
               />
+            )}
+            {!!slide.expression?.gaps?.length && (
+              <Alert
+                type="warning"
+                title="证据待补"
+                description={slide.expression.gaps.join("。")}
+              />
+            )}
+            {slide.expression && !!slideEvidence(slide.expression).length && (
+              <details>
+                <summary>核对本页证据</summary>
+                <ul>
+                  {describeSlideEvidence(
+                    slide.expression,
+                    document.materials,
+                  ).map((text, index) => (
+                    <li key={index}>{text}</li>
+                  ))}
+                </ul>
+              </details>
             )}
             <details>
               <summary>查看本页完整文字</summary>

@@ -1,4 +1,8 @@
-import { composeCreativePrompt, presentationDocument } from "@tuyile/contracts";
+import {
+  composeCreativePrompt,
+  hasProtectedPresentationVisual,
+  presentationDocument,
+} from "@tuyile/contracts";
 import type { ToolBinding } from "@tuyile/contracts";
 import type { TaskRow, OutputRow } from "./rows.js";
 import type { AdmissionSnapshot } from "@tuyile/core";
@@ -90,6 +94,8 @@ export class PgTasksRepository extends PgCreationContext {
       if (!slide) throw new AppError("NOT_FOUND", 404);
       if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
       if (slide.chart) throw new AppError("PRESENTATION_CHART_VISUAL", 409);
+      if (hasProtectedPresentationVisual(slide))
+        throw new AppError("PRESENTATION_EXPRESSION_VISUAL", 409);
       const assets = new Set(
         saved.materials.flatMap((material) =>
           material.kind === "image" ? [material.assetId] : [],

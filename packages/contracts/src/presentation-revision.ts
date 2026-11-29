@@ -60,6 +60,7 @@ export function composePresentationRevision(
   return {
     ...document,
     ...(!scope && proposal.style && { style: proposal.style }),
+    ...(!scope && { narrative: proposal.narrative }),
     slides,
   };
 }

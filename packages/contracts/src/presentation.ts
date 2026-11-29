@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  matchesSlideExpression,
+  slideExpression,
+} from "./presentation-expression.js";
 
 export const presentationLayouts = [
   "cover",
@@ -74,6 +78,7 @@ const slideContent = z.object({
   sourceIds: z.array(z.uuid()).max(16),
   imageSourceId: z.uuid().optional(),
   visualPrompt: plainText(1200).optional(),
+  expression: slideExpression.optional(),
   chart: presentationChart.optional(),
 });
 
@@ -90,11 +95,13 @@ export const presentationDraft = z.object({
     .min(1)
     .max(30),
   style: style.optional(),
+  narrative: plainText(360).optional(),
 });
 
 export const presentationDocument = z
   .object({
     schemaVersion: z.literal(1),
+    narrative: plainText(360).optional(),
     style: style.optional(),
     materials: z.array(presentationMaterial).max(80),
     slides: z.array(presentationSlide).max(30),
@@ -133,6 +140,12 @@ export const presentationDocument = z
       }
     }
     for (const [index, slide] of slides.entries()) {
+      if (!matchesSlideExpression(slide, sources))
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "expression"],
+          message: "Invalid slide evidence or focus",
+        });
       if (!validSlideChart(slide, sources)) {
         ctx.addIssue({
           code: "custom",
@@ -228,6 +241,7 @@ export const presentationPlanningContext = z.object({
       id: z.uuid(),
       kind: z.enum(["text", "image", "data"]),
       rows: presentationTableRows.optional(),
+      text: plainText(12000).optional(),
       role: imageRole.optional(),
     }),
   ),
@@ -265,11 +279,19 @@ export function draftMatchesPresentationSources(
     return (
       (!image ||
         (!slide.chart &&
+          (!slide.expression?.focus ||
+            (slide.expression.focus.kind === "visual" &&
+              slide.imageSourceId === image)) &&
           new Set([
-            ...slide.sourceIds.filter((id) => id !== slide.imageSourceId),
+            ...slide.sourceIds.filter(
+              (id) =>
+                id !== slide.imageSourceId ||
+                slide.expression?.evidence.some((item) => item.sourceId === id),
+            ),
             image,
           ]).size <= 16)) &&
       validSlideChart(slide, sources) &&
+      matchesSlideExpression(slide, sources) &&
       slide.sourceIds.every((source) => sources.has(source)) &&
       (slide.layout !== "image-right" || !!slide.imageSourceId) &&
       (!slide.imageSourceId ||
@@ -286,9 +308,42 @@ export const presentationRenderInput = z.object({
   slide: presentationSlide,
   page: z.number().int().min(1).max(30),
   style: style.optional(),
-  materials: z.array(presentationMaterial).max(4),
+  materials: z.array(presentationMaterial).max(6),
 });
 export type PresentationRenderInput = z.infer<typeof presentationRenderInput>;
+
+export function presentationPageRenderInput(
+  document: PresentationDocument,
+  slide: PresentationSlide,
+  page: number,
+): PresentationRenderInput {
+  const focus = slide.expression?.focus;
+  const data = new Set(
+    focus?.kind === "metrics" ? focus.cells.map((cell) => cell.sourceId) : [],
+  );
+  return {
+    slide,
+    page,
+    style: document.style,
+    materials: document.materials.filter((item) =>
+      item.kind === "data"
+        ? data.has(item.id) || slide.chart?.sourceId === item.id
+        : item.kind === "image" &&
+          (slide.imageSourceId === item.id ||
+            (slide.layout !== "cover" &&
+              (item.role === "header" || item.role === "footer"))),
+    ),
+  };
+}
+
+export function hasProtectedPresentationVisual(slide: PresentationSlide) {
+  return (
+    (slide.expression?.focus && slide.expression.focus.kind !== "visual") ||
+    !!slide.expression?.evidence.some(
+      (item) => item.kind === "image" && item.sourceId === slide.imageSourceId,
+    )
+  );
+}
 
 export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
   proposal: T,
@@ -299,9 +354,18 @@ export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
     ...proposal,
     imageSourceId: original.imageSourceId,
     layout: original.layout,
+    ...(proposal.expression?.focus &&
+    (proposal.expression.focus.kind !== "visual" ||
+      original.layout !== "image-right")
+      ? { expression: { ...proposal.expression, focus: undefined } }
+      : {}),
     sourceIds: [
       ...new Set([
-        ...proposal.sourceIds.filter((id) => id !== proposal.imageSourceId),
+        ...proposal.sourceIds.filter(
+          (id) =>
+            id !== proposal.imageSourceId ||
+            proposal.expression?.evidence.some((item) => item.sourceId === id),
+        ),
         original.imageSourceId,
       ]),
     ],

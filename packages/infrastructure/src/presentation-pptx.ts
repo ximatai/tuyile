@@ -5,6 +5,7 @@ import {
 } from "@tuyile/contracts";
 import {
   chartColors,
+  describeSlideEvidence,
   layoutPresentationSlide,
   presentationSize,
 } from "@tuyile/contracts";
@@ -121,6 +122,10 @@ export async function exportPresentationPptx(
       .map((item) => item.label);
     const notes = [
       page.notes,
+      ...(page.expression
+        ? describeSlideEvidence(page.expression, document.materials)
+        : []),
+      ...(page.expression?.gaps ?? []).map((gap) => `待补证据：${gap}`),
       citations.length ? `素材来源：${citations.join("、")}` : undefined,
     ]
       .filter(Boolean)
