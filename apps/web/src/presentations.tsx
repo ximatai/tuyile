@@ -29,6 +29,8 @@ import {
   presentationStyles,
   composePresentationRevision,
   presentationPreflight,
+  presentationRenderIssueLabels,
+  type PresentationRenderReport,
   describeSlideEvidence,
   hasProtectedPresentationVisual,
   slideEvidence,
@@ -313,6 +315,13 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [range, setRange] = useState<string[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
+  const [renderReport, setRenderReport] = useState<PresentationRenderReport>();
+  const [renderError, setRenderError] = useState("");
+  const [renderRepair, setRenderRepair] = useState<{
+    slideId: string;
+    revision: number;
+    priorSources: string[] | null;
+  }>();
   const [dataDialog, setDataDialog] = useState(false);
   const [dataSourceId, setDataSourceId] = useState<string>();
   const [version, setVersion] = useState<number>();
@@ -524,6 +533,20 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     });
   };
   const warnings = presentationPreflight(document);
+  const currentReport =
+    !draft && renderReport?.revision === load.data.revision
+      ? renderReport
+      : undefined;
+  const renderRepairProblem = renderRepair
+    ? target !== renderRepair.slideId || range.length > 0 || !reviewSlide
+      ? "渲染返工只适用于报告中的页面。请恢复原范围，或取消本次返工。"
+      : draft || renderRepair.revision !== load.data.revision
+        ? "文稿版本有变化，请重新检查渲染再提交返工。"
+        : undefined
+    : undefined;
+  const renderProblems = currentReport?.pages.filter(
+    (page) => page.status === "unavailable" || page.issues.length,
+  );
   const dataSource = document.materials.find(
     (item) => item.id === dataSourceId && item.kind === "data",
   );
@@ -622,7 +645,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         <Button
           disabled={busy || !document.slides.length}
           onClick={() =>
-            warnings.length ? setShowPreflight(true) : download()
+            warnings.length || renderProblems?.length
+              ? setShowPreflight(true)
+              : download()
           }
         >
           导出 PPTX
@@ -945,11 +970,30 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               让 Agent 检查本页渲染图
             </Checkbox>
           )}
+          {renderRepair && (
+            <div className="presentation-actions">
+              {renderRepairProblem && (
+                <Alert type="warning" title={renderRepairProblem} />
+              )}
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  setSources(renderRepair.priorSources);
+                  setInstruction("");
+                  setReviewSlide(false);
+                  setRenderRepair(undefined);
+                }}
+              >
+                取消本次渲染返工
+              </Button>
+            </div>
+          )}
           <Button
             className="primary"
-            disabled={busy || !instruction.trim()}
+            disabled={busy || !instruction.trim() || !!renderRepairProblem}
             onClick={() =>
               void run(async () => {
+                if (renderRepairProblem) return;
                 const current = await save();
                 const input = {
                   revision: current.revision,
@@ -975,6 +1019,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   lifetime.current!.signal,
                 );
                 retry.current = null;
+                if (renderRepair) {
+                  setSources(renderRepair.priorSources);
+                  setReviewSlide(false);
+                  setRenderRepair(undefined);
+                }
                 setInstruction("");
                 await jobs.refetch();
               })
@@ -1365,7 +1414,113 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             </ul>
           </>
         ) : (
-          <Alert type="success" title="未发现待处理内容或明显版式溢出" />
+          <Alert type="success" title="版面预检未发现待处理内容" />
+        )}
+        <h3>页面渲染检查</h3>
+        <p>按服务端预览的字宽和行高估算文字是否放得下。</p>
+        <Button
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              setRenderError("");
+              setRenderReport(undefined);
+              try {
+                const saved = await save();
+                setRenderReport(
+                  await api<PresentationRenderReport>(
+                    `${endpoint}/render-check?revision=${saved.revision}`,
+                    undefined,
+                    lifetime.current!.signal,
+                  ),
+                );
+              } catch (err) {
+                if (!lifetime.current?.signal.aborted)
+                  setRenderError(errorText(err));
+                throw err;
+              }
+            })
+          }
+        >
+          {draft ? "保存并逐页检查渲染" : "逐页检查渲染"}
+        </Button>
+        {renderError && <Alert type="error" title={renderError} />}
+        {renderReport && !currentReport && <p>文稿已有改动，请重新检查。</p>}
+        {currentReport && (
+          <>
+            <p>
+              已检查版本 {currentReport.revision} · {currentReport.pages.length}{" "}
+              页
+            </p>
+            {renderProblems?.length ? (
+              <ol className="presentation-render-problems">
+                {renderProblems.map((page) => {
+                  const slide = document.slides.find(
+                    (item) => item.id === page.slideId,
+                  );
+                  return (
+                    <li key={page.slideId}>
+                      <strong>
+                        第 {page.page} 页 · {page.title}
+                      </strong>
+                      {page.status === "unavailable" ? (
+                        <p>此页渲染未完成，请检查页面素材后重试。</p>
+                      ) : (
+                        <>
+                          <ul>
+                            {page.issues.map((issue, index) => (
+                              <li key={index}>
+                                {presentationRenderIssueLabels[issue.code]} ·{" "}
+                                {issue.excerpt}
+                              </li>
+                            ))}
+                          </ul>
+                          <Button
+                            disabled={busy || !slide || slide.locked}
+                            onClick={() => {
+                              if (!slide) return;
+                              setActive(slide.id);
+                              setRange([]);
+                              setTarget(slide.id);
+                              setRenderRepair({
+                                slideId: slide.id,
+                                revision: currentReport.revision,
+                                priorSources: renderRepair
+                                  ? renderRepair.priorSources
+                                  : sources,
+                              });
+                              setReviewSlide(true);
+                              setVision(false);
+                              setPreserveVisual(true);
+                              setSources(slide.sourceIds);
+                              const details = page.issues
+                                .map(
+                                  (issue) =>
+                                    `${presentationRenderIssueLabels[issue.code]}「${issue.excerpt}」`,
+                                )
+                                .join("；");
+                              setInstruction(
+                                `根据本页渲染图处理以下问题。调整本页文案或表达，保留结论及其证据，避免新增未经验证的内容。
+${details}`,
+                              );
+                              setShowPreflight(false);
+                            }}
+                          >
+                            准备改第 {page.page} 页
+                          </Button>
+                          {slide?.locked && <span> 页面已锁定</span>}
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            ) : (
+              <Alert
+                type="success"
+                title="服务端预览未发现文字截断或明显缩小"
+              />
+            )}
+          </>
         )}
         <p>可编辑文字、图片、基础图表和讲者备注随 PPTX 导出。</p>
       </Modal>

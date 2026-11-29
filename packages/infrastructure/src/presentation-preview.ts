@@ -4,6 +4,7 @@ import {
   presentationChartDrawing,
   presentationSize,
   type PresentationRenderInput,
+  type PresentationRenderIssue,
 } from "@tuyile/contracts";
 
 const xml = (text: string) =>
@@ -18,7 +19,14 @@ function splitLines(text: string, budget: number) {
     let line = "";
     let units = 0;
     for (const character of source) {
-      const width = character.codePointAt(0)! > 0x2ff ? 1 : 0.59;
+      const width =
+        character.codePointAt(0)! > 0x2ff
+          ? 1
+          : /[MW@%&]/.test(character)
+            ? 1.05
+            : /[A-Z]/.test(character)
+              ? 0.78
+              : 0.62;
       if (line && units + width > budget) {
         lines.push(line);
         line = "";
@@ -36,6 +44,14 @@ export async function renderPresentationPreview(
   input: PresentationRenderInput,
   previews: ReadonlyMap<string, Uint8Array>,
 ) {
+  return (await inspectPresentationPreview(input, previews)).bytes;
+}
+
+export async function inspectPresentationPreview(
+  input: PresentationRenderInput,
+  previews: ReadonlyMap<string, Uint8Array>,
+) {
+  const issues: PresentationRenderIssue[] = [];
   const { background, elements } = layoutPresentationSlide(
     input.slide,
     input.page,
@@ -114,6 +130,14 @@ export async function renderPresentationPreview(
       fontSize--;
       lines = splitLines(element.text, box.w / fontSize);
     }
+    const paintedHeight =
+      fontSize +
+      Math.round(fontSize * (lines.length - 1) * 1.16) +
+      Math.ceil(fontSize * 0.15);
+    const excerpt = [...element.text.trim()].slice(0, 48).join("");
+    if (paintedHeight > box.h) issues.push({ code: "text-clipped", excerpt });
+    else if (fontSize < element.fontSize * 0.85)
+      issues.push({ code: "text-shrunk", excerpt });
     const rows = lines
       .map(
         (line, index) =>
@@ -128,10 +152,11 @@ export async function renderPresentationPreview(
       top: box.y,
     });
   }
-  return sharp({
+  const bytes = await sharp({
     create: { width, height, channels: 3, background: `#${background}` },
   })
     .composite(layers)
     .webp({ quality: 75 })
     .toBuffer();
+  return { bytes, issues };
 }

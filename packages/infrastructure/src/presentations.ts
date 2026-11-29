@@ -5,6 +5,7 @@ import {
   hasProtectedPresentationVisual,
   presentationDocument,
   presentationPageRenderInput,
+  type PresentationRenderReport,
   composePresentationRevision,
   type PresentationAgentInput,
   type ImageTask,
@@ -26,6 +27,7 @@ import { PgCreationContext, asset } from "./creation/context.js";
 import { PgTasksRepository } from "./creation/tasks.js";
 import { PgExtensionsRepository } from "./creation/extensions.js";
 import type { AssetRow } from "./creation/rows.js";
+import { inspectPresentationPreview } from "./presentation-preview.js";
 import { exportPresentationPptx } from "./presentation-pptx.js";
 import { PgTransactions } from "./transactions.js";
 
@@ -598,8 +600,11 @@ class PresentationRepository extends PgCreationContext {
   }
 }
 
+const maxConcurrentPresentationInspections = 2;
+
 export class PgPresentations {
   private readonly tx: PgTransactions;
+  private activeInspections = 0;
   constructor(
     pool: pg.Pool,
     private readonly key: string,
@@ -696,6 +701,47 @@ export class PgPresentations {
       (c) => this.repo(c).applyVisual(p, id, taskId, revision, acceptNewer),
       [p.id],
     );
+  }
+  async inspect(
+    p: Principal,
+    id: string,
+    revision: number,
+    signal?: AbortSignal,
+  ): Promise<PresentationRenderReport> {
+    const { current, assets } = await this.tx.read((c) =>
+      this.repo(c).exportInputs(p, id, revision),
+    );
+    if (this.activeInspections >= maxConcurrentPresentationInspections)
+      throw new AppError("PRESENTATION_RENDER_BUSY", 429);
+    this.activeInspections++;
+    try {
+      const document = current.document;
+      const pages: PresentationRenderReport["pages"] = [];
+      const previews = new Map<string, Uint8Array>();
+      for (const [index, slide] of document.slides.entries()) {
+        signal?.throwIfAborted();
+        const page = { slideId: slide.id, title: slide.title, page: index + 1 };
+        const input = presentationPageRenderInput(document, slide, page.page);
+        try {
+          for (const item of input.materials) {
+            if (item.kind !== "image" || previews.has(item.assetId)) continue;
+            const asset = assets.get(item.assetId);
+            if (!asset) throw new AppError("REFERENCE_UNAVAILABLE", 409);
+            const bytes = await this.files.read(asset, true);
+            if (!bytes.length || bytes.length > 1024 * 1024)
+              throw new AppError("REFERENCE_UNAVAILABLE", 409);
+            previews.set(item.assetId, bytes);
+          }
+          const rendered = await inspectPresentationPreview(input, previews);
+          pages.push({ ...page, status: "rendered", issues: rendered.issues });
+        } catch {
+          pages.push({ ...page, status: "unavailable" });
+        }
+      }
+      return { revision: current.revision, pages };
+    } finally {
+      this.activeInspections--;
+    }
   }
   async export(p: Principal, id: string, revision?: number) {
     const { current, assets } = await this.tx.read((c) =>

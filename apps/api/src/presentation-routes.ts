@@ -175,6 +175,17 @@ export function presentationRoutes(
     );
     return c.json({ ok: true });
   });
+  app.get("/api/presentations/:id/render-check", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await service.inspect(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        revisionParam.parse(c.req.query("revision")),
+        c.req.raw.signal,
+      ),
+    );
+  });
   app.get("/api/presentations/:id/pptx", async (c) => {
     const { name, bytes } = await service.export(
       c.get("session").user,

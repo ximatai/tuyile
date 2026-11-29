@@ -259,3 +259,123 @@ test("reviews an annual brief with a source chart, locked cover, and restored hi
     "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
   );
 });
+
+test("takes a rendered issue into the single-page candidate flow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAdmin(page);
+  await ensureTestPlanner(page, "render-review-planner");
+  const session = await (await page.request.get("/api/auth/me")).json();
+  const headers = {
+    Origin: new URL(page.url()).origin,
+    "X-CSRF-Token": session.csrfToken,
+  };
+  const created = await page.request.post("/api/presentations", {
+    headers,
+    data: { name: "单页渲染检查" },
+  });
+  expect(created.ok()).toBe(true);
+  const deck = await created.json();
+  const cover = {
+    id: crypto.randomUUID(),
+    title: "固定封面",
+    layout: "cover",
+    body: [],
+    sourceIds: [],
+    locked: true,
+    x: 0,
+    y: 0,
+  };
+  const sourceId = crypto.randomUUID();
+  const crowded = {
+    id: crypto.randomUUID(),
+    title: "积压说明",
+    layout: "text",
+    body: Array.from({ length: 6 }, () => "这里放了需要压缩的内容".repeat(20)),
+    sourceIds: [sourceId],
+    x: 340,
+    y: 0,
+    expression: {
+      purpose: "explain",
+      evidence: [],
+      focus: { kind: "metrics", cells: [{ sourceId, row: 1, column: 1 }] },
+    },
+  };
+  const saved = await page.request.post(`/api/presentations/${deck.id}`, {
+    headers,
+    data: {
+      revision: deck.revision,
+      document: {
+        schemaVersion: 1,
+        slides: [cover, crowded],
+        materials: [
+          {
+            id: sourceId,
+            kind: "data",
+            label: "积压表",
+            rows: [
+              ["班次", "积压"],
+              ["夜班", "12"],
+            ],
+            x: 0,
+            y: 260,
+          },
+        ],
+      },
+    },
+  });
+  expect(saved.ok()).toBe(true);
+  await page.goto(`/presentations/${deck.id}`);
+  await page.getByRole("button", { name: "交付检查" }).click();
+  const check = page.getByRole("dialog", { name: "交付检查" });
+  await check.getByRole("button", { name: "逐页检查渲染" }).click();
+  await expect(check.getByText(/已检查版本 .* · 2 页/)).toBeVisible();
+  await expect(check.getByText(/文字超出渲染框/)).toBeVisible();
+  await check.getByRole("button", { name: "准备改第 2 页" }).click();
+  await expect(
+    page.getByRole("checkbox", { name: "让 Agent 检查本页渲染图" }),
+  ).toBeChecked();
+  await expect(
+    page.getByRole("textbox", { name: "汇报目标或修改要求" }),
+  ).toHaveValue(/文字超出渲染框/);
+  await page.getByRole("combobox", { name: "修改范围", exact: true }).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("整份演示文稿", { exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "请 Agent 编排整稿" }),
+  ).toBeDisabled();
+  await expect(page.getByText(/渲染返工只适用于报告中的页面/)).toBeVisible();
+  await page.getByRole("combobox", { name: "修改范围", exact: true }).click();
+  await page
+    .locator(".ant-select-dropdown:visible")
+    .getByText("2. 积压说明", { exact: true })
+    .click();
+  const request = page.waitForRequest(
+    (item) =>
+      item.method() === "POST" &&
+      item.url().endsWith(`/presentations/${deck.id}/jobs`),
+  );
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    slideId: crowded.id,
+    reviewSlide: true,
+    materialIds: [sourceId],
+  });
+  await expect(
+    page.getByRole("checkbox", { name: "让 Agent 检查本页渲染图" }),
+  ).not.toBeChecked();
+  await page.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(
+    page.locator(".presentation-page-node").filter({ hasText: "固定封面" }),
+  ).toHaveCount(1);
+  await page.getByRole("button", { name: "交付检查" }).click();
+  await expect(check.getByText("文稿已有改动，请重新检查。")).toBeVisible();
+  await check.getByRole("button", { name: "逐页检查渲染" }).click();
+  await expect(
+    check.getByText("服务端预览未发现文字截断或明显缩小"),
+  ).toBeVisible();
+});

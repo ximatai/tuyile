@@ -312,6 +312,29 @@ export const presentationRenderInput = z.object({
 });
 export type PresentationRenderInput = z.infer<typeof presentationRenderInput>;
 
+export type PresentationRenderIssue = {
+  code: "text-clipped" | "text-shrunk";
+  excerpt: string;
+};
+export const presentationRenderIssueLabels: Record<
+  PresentationRenderIssue["code"],
+  string
+> = {
+  "text-clipped": "文字超出渲染框",
+  "text-shrunk": "文字在渲染中明显缩小",
+};
+export type PresentationRenderReport = {
+  revision: number;
+  pages: ({
+    slideId: string;
+    page: number;
+    title: string;
+  } & (
+    | { status: "rendered"; issues: PresentationRenderIssue[] }
+    | { status: "unavailable" }
+  ))[];
+};
+
 export function presentationPageRenderInput(
   document: PresentationDocument,
   slide: PresentationSlide,

@@ -512,3 +512,118 @@ it("keeps a locked slide between two scoped one-to-one edits in its original slo
   expect(revised.document.slides[0].body).toEqual(["Revised"]);
   expect(revised.document.slides[2].body).toEqual(["Revised"]);
 });
+
+it("checks a saved render and reworks one page without touching locked neighbors", async () => {
+  const { principal, creation, png } = fixture;
+  const image = await creation.upload(principal, png);
+  const deck = await presentations.create(principal, "逐页交付检查");
+  const materialId = randomUUID();
+  const target = {
+    id: randomUUID(),
+    title: "操作画面",
+    layout: "image-right" as const,
+    body: Array.from({ length: 6 }, () => "详情".repeat(120)),
+    sourceIds: [materialId],
+    imageSourceId: materialId,
+    x: 0,
+    y: 0,
+  };
+  const cover = {
+    id: randomUUID(),
+    title: "封面",
+    layout: "cover" as const,
+    body: ["给值班主管"],
+    sourceIds: [],
+    x: 400,
+    y: 0,
+    locked: true,
+  };
+  const snapshot = await presentations.save(principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [
+      {
+        id: materialId,
+        kind: "image",
+        label: "操作截图",
+        x: 0,
+        y: 0,
+        assetId: image.id,
+      },
+    ],
+    slides: [cover, target],
+  });
+  const report = await presentations.inspect(
+    principal,
+    deck.id,
+    snapshot.revision,
+  );
+  expect(report.pages[0]).toMatchObject({
+    slideId: cover.id,
+    status: "rendered",
+    issues: [],
+  });
+  expect(report.pages[1]).toMatchObject({
+    status: "rendered",
+    slideId: target.id,
+    issues: [{ code: "text-clipped" }],
+  });
+  expect(await agent.usage(principal)).toMatchObject({ held: 0, used: 0 });
+  await expect(
+    presentations.inspect(principal, deck.id, deck.revision),
+  ).rejects.toMatchObject({ code: "PRESENTATION_CONFLICT" });
+
+  const input = {
+    revision: snapshot.revision,
+    slideId: target.id,
+    materialIds: [materialId],
+    requestKey: randomUUID(),
+    instruction: "缩短因文字超出渲染框而截断的说明",
+    reviewSlide: true,
+  };
+  await expect(
+    presentations.submit(principal, deck.id, { ...input, slideId: cover.id }),
+  ).rejects.toMatchObject({ code: "PRESENTATION_SLIDE_LOCKED" });
+  const job = await presentations.submit(principal, deck.id, input);
+  const work = await agent.claim([]);
+  let reviewedPage = false;
+  await new PlanningExecutor(agent, {
+    complete: async (_config, messages, _budget, _signal, images = []) => {
+      reviewedPage =
+        messages.some((message) =>
+          message.content.includes(input.instruction),
+        ) &&
+        images.length === 1 &&
+        images[0].assetId === "current-page-render";
+      return {
+        text: JSON.stringify({
+          slides: [
+            {
+              layout: "image-right",
+              title: target.title,
+              body: ["在队列打开异常详情。"],
+              sourceIds: [materialId],
+              imageSourceId: materialId,
+            },
+          ],
+        }),
+        inputTokens: 2,
+        outputTokens: 2,
+      };
+    },
+  }).execute(work!, new AbortController().signal);
+  expect(reviewedPage).toBe(true);
+  expect(
+    (await presentations.load(principal, deck.id)).document.slides[1],
+  ).toEqual(target);
+  const applied = await presentations.apply(principal, deck.id, job.id);
+  expect(applied.document.slides[0]).toEqual(cover);
+  expect(applied.document.slides[1]).toMatchObject({
+    id: target.id,
+    imageSourceId: materialId,
+    body: ["在队列打开异常详情。"],
+  });
+  expect(
+    (await presentations.inspect(principal, deck.id, applied.revision))
+      .pages[1],
+  ).toMatchObject({ status: "rendered", issues: [] });
+});
