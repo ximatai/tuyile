@@ -10,7 +10,7 @@ import {
 } from "@tuyile/core";
 import type {
   Principal,
-  ImageInput,
+  ImageWorkInput,
   ImagePolicy,
   ReviewTask,
 } from "@tuyile/contracts";
@@ -18,7 +18,7 @@ import { PgCreationContext, policy } from "./context.js";
 export class PgQuotaRepository extends PgCreationContext {
   async admission(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     day = shanghaiDay(this.now()),
   ): Promise<AdmissionSnapshot> {
     const c = this.c;

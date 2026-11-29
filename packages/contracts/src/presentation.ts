@@ -13,6 +13,16 @@ const plainText = (max: number) =>
     .min(1)
     .max(max)
     .regex(/^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]*$/u);
+export const presentationStyles = ["engineering", "warm", "forest"] as const;
+export const presentationImageRoles = [
+  "content",
+  "cover-reference",
+  "page-reference",
+  "header",
+  "footer",
+] as const;
+const imageRole = z.enum(presentationImageRoles);
+const style = z.enum(presentationStyles);
 const materialBase = z.object({
   id: z.uuid(),
   label: plainText(120),
@@ -21,7 +31,11 @@ const materialBase = z.object({
 });
 export const presentationMaterial = z.discriminatedUnion("kind", [
   materialBase.extend({ kind: z.literal("text"), text: plainText(12000) }),
-  materialBase.extend({ kind: z.literal("image"), assetId: z.uuid() }),
+  materialBase.extend({
+    kind: z.literal("image"),
+    assetId: z.uuid(),
+    role: imageRole.optional(),
+  }),
 ]);
 
 const slideContent = z.object({
@@ -31,6 +45,7 @@ const slideContent = z.object({
   notes: plainText(2000).optional(),
   sourceIds: z.array(z.uuid()).max(16),
   imageSourceId: z.uuid().optional(),
+  visualPrompt: plainText(1200).optional(),
 });
 
 export const presentationSlide = slideContent.extend({
@@ -41,11 +56,13 @@ export const presentationSlide = slideContent.extend({
 
 export const presentationDraft = z.object({
   slides: z.array(slideContent).min(1).max(30),
+  style: style.optional(),
 });
 
 export const presentationDocument = z
   .object({
     schemaVersion: z.literal(1),
+    style: style.optional(),
     materials: z.array(presentationMaterial).max(80),
     slides: z.array(presentationSlide).max(30),
   })
@@ -69,6 +86,18 @@ export const presentationDocument = z
         path: ["slides"],
         message: "Duplicate slide",
       });
+    }
+    for (const role of ["header", "footer"] as const) {
+      if (
+        materials.filter((item) => item.kind === "image" && item.role === role)
+          .length > 1
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["materials"],
+          message: `Only one ${role} image is allowed`,
+        });
+      }
     }
     for (const [index, slide] of slides.entries()) {
       if (slide.sourceIds.some((sourceId) => !sources.has(sourceId))) {
@@ -108,6 +137,9 @@ export const presentationAgentInput = z.object({
   materialIds: z.array(z.uuid()).max(80),
   slideId: z.uuid().optional(),
   conversationModelId: z.uuid().optional(),
+  vision: z.boolean().optional(),
+  reviewSlide: z.boolean().optional(),
+  preserveVisual: z.boolean().optional(),
 });
 export type PresentationAgentInput = z.infer<typeof presentationAgentInput>;
 export type PresentationDraft = z.infer<typeof presentationDraft>;
@@ -131,12 +163,18 @@ export interface PresentationJob {
   errorCode: string | null;
   draft: PresentationDraft | null;
   appliedRevision: number | null;
+  preserveVisual?: boolean;
 }
 
 export const presentationPlanningContext = z.object({
   target: z.object({ id: z.uuid() }).optional(),
+  retainedImageId: z.uuid().optional(),
   materials: z.array(
-    z.object({ id: z.uuid(), kind: z.enum(["text", "image"]) }),
+    z.object({
+      id: z.uuid(),
+      kind: z.enum(["text", "image"]),
+      role: imageRole.optional(),
+    }),
   ),
 });
 
@@ -145,16 +183,47 @@ export function draftMatchesPresentationSources(
   context: z.infer<typeof presentationPlanningContext>,
 ) {
   if (context.target && draft.slides.length !== 1) return false;
-  const sources = new Map(
-    context.materials.map((item) => [item.id, item.kind]),
-  );
+  const sources = new Map(context.materials.map((item) => [item.id, item]));
   return draft.slides.every(
     (slide) =>
+      (!context.retainedImageId ||
+        new Set([
+          ...slide.sourceIds.filter((id) => id !== slide.imageSourceId),
+          context.retainedImageId,
+        ]).size <= 16) &&
       slide.sourceIds.every((source) => sources.has(source)) &&
       (slide.layout !== "image-right" || !!slide.imageSourceId) &&
       (!slide.imageSourceId ||
         (["cover", "image-right"].includes(slide.layout) &&
           slide.sourceIds.includes(slide.imageSourceId) &&
-          sources.get(slide.imageSourceId) === "image")),
+          sources.get(slide.imageSourceId)?.kind === "image" &&
+          (!sources.get(slide.imageSourceId)?.role ||
+            sources.get(slide.imageSourceId)?.role === "content"))),
   );
+}
+
+export const presentationRenderInput = z.object({
+  slide: presentationSlide,
+  page: z.number().int().min(1).max(30),
+  style: style.optional(),
+  materials: z.array(presentationMaterial).max(3),
+});
+export type PresentationRenderInput = z.infer<typeof presentationRenderInput>;
+
+export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
+  proposal: T,
+  original: PresentationSlide,
+): T {
+  if (!original.imageSourceId) return proposal;
+  return {
+    ...proposal,
+    imageSourceId: original.imageSourceId,
+    layout: original.layout,
+    sourceIds: [
+      ...new Set([
+        ...proposal.sourceIds.filter((id) => id !== proposal.imageSourceId),
+        original.imageSourceId,
+      ]),
+    ],
+  };
 }

@@ -5,14 +5,18 @@ import {
   pageOffset,
   presentationAgentInput,
   presentationDocument,
+  presentationImageInput,
+  z,
   savePresentationInput,
 } from "@tuyile/contracts";
+import type { CreationService } from "@tuyile/core";
 import type { PgPresentations } from "@tuyile/infrastructure";
 import type { ApiEnv } from "./app.js";
 
 export function presentationRoutes(
   app: Hono<ApiEnv>,
   service: PgPresentations,
+  creation: CreationService,
 ) {
   app.get("/api/presentations", async (c) =>
     c.json(
@@ -81,6 +85,54 @@ export function presentationRoutes(
       ),
     ),
   );
+  app.get("/api/presentations/:id/visuals", async (c) =>
+    c.json({
+      tasks: await service.visualJobs(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+      ),
+    }),
+  );
+  app.post("/api/presentations/:id/visuals", async (c) => {
+    const input = presentationImageInput
+      .omit({ presentationId: true })
+      .parse(await c.req.json());
+    return c.json(
+      await creation.submitPresentation(c.get("session").user, {
+        ...input,
+        presentationId: id.parse(c.req.param("id")),
+      }),
+      202,
+    );
+  });
+  app.post("/api/presentations/:id/visuals/:taskId/apply", async (c) => {
+    const { revision, acceptNewer } = z
+      .object({
+        revision: savePresentationInput.shape.revision,
+        acceptNewer: z.boolean().optional(),
+      })
+      .parse(await c.req.json());
+    return c.json(
+      await service.applyVisual(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        id.parse(c.req.param("taskId")),
+        revision,
+        acceptNewer,
+      ),
+    );
+  });
+  app.post("/api/presentations/:id/visuals/:taskId/cancel", async (c) => {
+    z.object({})
+      .strict()
+      .parse(await c.req.json());
+    await service.cancelVisual(
+      c.get("session").user,
+      id.parse(c.req.param("id")),
+      id.parse(c.req.param("taskId")),
+    );
+    return c.json({ ok: true });
+  });
   app.get("/api/presentations/:id/pptx", async (c) => {
     const { name, bytes } = await service.export(
       c.get("session").user,

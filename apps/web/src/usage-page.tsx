@@ -197,7 +197,12 @@ export function UsagePage({ csrfToken }: { csrfToken: string }) {
     };
   }, []);
   async function continueTask(task: ImageTask, referenceId?: string) {
-    if (transferring || (!referenceId && !canReuseTask(task))) return;
+    if (
+      !task.projectId ||
+      transferring ||
+      (!referenceId && !canReuseTask(task))
+    )
+      return;
     setTransferring(true);
     try {
       if (!(await state.canLeave())) return;

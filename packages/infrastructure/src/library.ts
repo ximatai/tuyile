@@ -361,8 +361,8 @@ class PgLibraryRepository
    UNION ALL SELECT 'derivative',a.id,'SVG 栅格副本（请先删除副本）',NULL::uuid FROM image_assets a WHERE a.workspace_id=$1 AND a.derived_from=$2 AND a.state IN ('staging','ready','deleting')
    UNION ALL SELECT 'derivative',a.id,'SVG 修订稿（请先删除修订稿）',NULL::uuid FROM image_assets a WHERE a.workspace_id=$1 AND a.revision_of=$2 AND a.state IN ('staging','ready','deleting')
    UNION ALL SELECT 'draft',d.project_id,'创作草稿',d.project_id FROM draft_references d WHERE d.workspace_id=$1 AND d.asset_id=$2
-   UNION ALL SELECT 'task',t.id,'图片任务',t.project_id FROM image_references r JOIN image_tasks t ON t.id=r.task_id WHERE r.workspace_id=$1 AND r.asset_id=$2
-   UNION ALL SELECT 'agent',j.id,'Agent 对话与计划',j.project_id FROM agent_references r JOIN planning_jobs j ON j.id=r.job_id WHERE r.workspace_id=$1 AND r.asset_id=$2
+   UNION ALL SELECT CASE WHEN t.presentation_id IS NULL THEN 'task' ELSE 'presentation' END,coalesce(t.presentation_id,t.id),'图片任务',t.project_id FROM image_references r JOIN image_tasks t ON t.id=r.task_id WHERE r.workspace_id=$1 AND r.asset_id=$2
+   UNION ALL SELECT CASE WHEN j.presentation_id IS NULL THEN 'agent' ELSE 'presentation' END,coalesce(j.presentation_id,j.id),'Agent 对话与计划',j.project_id FROM agent_references r JOIN planning_jobs j ON j.id=r.job_id WHERE r.workspace_id=$1 AND r.asset_id=$2
    UNION ALL SELECT 'favorite',f.id,f.title,NULL::uuid FROM library_favorites f WHERE f.workspace_id=$1 AND f.asset_id=$2
    UNION ALL SELECT 'task',d.id,'依赖此图片的步骤',d.project_id FROM image_outputs o JOIN image_tasks d ON d.depends_on=o.task_id WHERE o.workspace_id=$1 AND o.asset_id=$2 AND o.ordinal=0 AND (d.state IN ('queued','running') OR d.pending_review)
    UNION ALL SELECT 'demo',d.project_id,'示例创作记录',d.project_id FROM demo_projects d WHERE d.workspace_id=$1 AND d.images @> jsonb_build_array(jsonb_build_object('assetId',$2::uuid))

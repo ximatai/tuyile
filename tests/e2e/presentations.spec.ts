@@ -81,6 +81,44 @@ test("compose a native PPTX from the independent presentation canvas", async ({
   );
   expect(strFromU8(files["ppt/slides/slide1.xml"])).toContain("<p:pic>");
   expect(strFromU8(files["ppt/slides/slide2.xml"])).toContain("合成工具介绍");
+
+  await page
+    .locator(".presentation-page-node")
+    .filter({ hasText: "合成工具介绍" })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "生成本页配图" }).click();
+  const visualDialog = page.getByRole("dialog", {
+    name: "为「合成工具介绍」生成配图",
+  });
+  await visualDialog
+    .getByRole("textbox", { name: "画面需求" })
+    .fill("清晰的办公插画，给左侧留白");
+  await visualDialog.getByRole("button", { name: "确认生成 1 张配图" }).click();
+  await page.getByRole("button", { name: "采用为本页配图" }).click();
+  const cover = page
+    .locator(".presentation-page-node")
+    .filter({ hasText: "合成工具介绍" })
+    .first();
+  await expect(cover.locator(".presentation-slide-preview img")).toHaveCount(1);
+  const visual = await cover
+    .locator(".presentation-slide-preview img")
+    .getAttribute("src");
+  await page.getByRole("button", { name: "交给 Agent 改" }).click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("封面加一句给新客户的说明");
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "封面加一句给新客户的说明" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(
+    cover.locator(".presentation-slide-preview img"),
+  ).toHaveAttribute("src", visual!);
+  await expect(cover).toContainText("封面加一句给新客户的说明");
 });
 
 test("recovers a lost save acknowledgement and keeps conflicting edits as a copy", async ({

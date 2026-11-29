@@ -32,7 +32,7 @@ export async function exportPresentationPptx(
   let imageBytes = 0;
   for (const [index, page] of document.slides.entries()) {
     const slide = presentation.addSlide();
-    const layout = layoutPresentationSlide(page, index + 1);
+    const layout = layoutPresentationSlide(page, index + 1, document);
     slide.background = { color: layout.background };
     for (const element of layout.elements) {
       if (element.kind === "text") {

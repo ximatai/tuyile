@@ -29,6 +29,10 @@ const messages: Record<string, string> = {
   PROMPT_TOO_LONG:
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
   PRESENTATION_CONFLICT: "文稿已在其他操作中更新，当前修改仍保留。",
+  PRESENTATION_VISUAL_STALE:
+    "文稿已在配图提交后更新，请复核当前页面，再明确选择是否采用。",
+  PRESENTATION_VISUAL_LIMIT: "画布素材或单页引用达到上限，请先整理素材。",
+  PRESENTATION_VISUAL_UNAVAILABLE: "本次任务没有可采用的配图。",
   PRESENTATION_EMPTY: "文稿还没有可导出的页面。",
   PRESENTATION_EXPORT_LIMIT: "演示文稿图片超过导出容量，请减少图片后再试。",
   PRESENTATION_EXPORT_FAILED: "PPTX 导出失败，请检查图片可用性后重试。",

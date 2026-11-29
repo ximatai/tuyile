@@ -1,4 +1,4 @@
-import type { ImageInput, ImagePolicy, ImageTask } from "@tuyile/contracts";
+import type { ImageWorkInput, ImagePolicy, ImageTask } from "@tuyile/contracts";
 /** PostgreSQL values used by the creation adapters; never exposed as API DTOs. */
 export interface TaskRow {
   auto_place: boolean;
@@ -7,11 +7,15 @@ export interface TaskRow {
   depends_on: string | null;
   id: string;
   workspace_id: string;
-  project_id: string;
+  project_id: string | null;
+  presentation_id: string | null;
+  presentation_slide_id: string | null;
+  presentation_revision: number | null;
+  presentation_applied_revision: number | null;
   user_id: string;
   input_hash: string;
   request_key: string;
-  input: ImageInput & {
+  input: ImageWorkInput & {
     finalPrompt?: string;
     textSources?: import("@tuyile/contracts").TextSource[];
   };

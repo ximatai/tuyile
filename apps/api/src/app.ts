@@ -335,7 +335,8 @@ export function createApp(
   if (library && creation) libraryRoutes(app, library, creation);
   if (agent) agentRoutes(app, agent);
   if (canvas) canvasRoutes(app, canvas);
-  if (presentations) presentationRoutes(app, presentations);
+  if (presentations && creation)
+    presentationRoutes(app, presentations, creation);
   if (canvas && externalAgent)
     externalAgentRoutes(
       app,

@@ -9,6 +9,7 @@ import {
 import {
   CompatiblePlanningProvider,
   PgPresentations,
+  renderPresentationPreview,
 } from "@tuyile/infrastructure";
 import { imageFixture } from "../creation-fixture.js";
 
@@ -23,13 +24,19 @@ beforeEach(async () => {
     true,
     fixture.files,
   );
-  agent = new AgentService(fixture.creationStore, fixture.files);
+  agent = new AgentService(
+    fixture.creationStore,
+    fixture.files,
+    undefined,
+    renderPresentationPreview,
+  );
   await new ExtensionService(fixture.creationStore).savePlanning(
     fixture.principal,
     planningProviderInput.parse({
       mode: "fake",
       baseUrl: "",
       model: "test-planner",
+      supportsImages: true,
     }),
   );
 });
@@ -179,4 +186,148 @@ it("rejects hallucinated source IDs before publishing a candidate and repairs on
     state: "succeeded",
   });
   expect(await agent.usage(principal)).toMatchObject({ held: 0, used: 1 });
+});
+
+it("binds a confirmed visual generation to one page and exposes a rendered revision to the planner", async () => {
+  const { principal, creation, png } = fixture;
+  const asset = await creation.upload(principal, png);
+  const deck = await presentations.create(principal, "视觉演示");
+  const slide = {
+    id: randomUUID(),
+    title: "封面",
+    body: ["可编辑文字"],
+    layout: "cover" as const,
+    sourceIds: [],
+    x: 0,
+    y: 0,
+  };
+  const other = {
+    ...slide,
+    id: randomUUID(),
+    title: "统一页脚",
+    layout: "text" as const,
+    x: 400,
+  };
+  const saved = await presentations.save(principal, deck.id, 0, {
+    schemaVersion: 1,
+    style: "forest",
+    materials: [
+      {
+        id: randomUUID(),
+        kind: "image",
+        label: "页脚",
+        assetId: asset.id,
+        role: "footer",
+        x: 0,
+        y: 400,
+      },
+    ],
+    slides: [slide, other],
+  });
+  const input = {
+    presentationId: deck.id,
+    slideId: slide.id,
+    revision: saved.revision,
+    requestKey: randomUUID(),
+    prompt: "一张无文字的办公插图",
+    model: "test-image",
+    width: 256,
+    height: 256,
+    quality: "medium" as const,
+    format: "png" as const,
+    count: 1 as const,
+    referenceIds: [],
+  };
+  const queued = await creation.submitPresentation(principal, input);
+  expect((await creation.submitPresentation(principal, input)).id).toBe(
+    queued.id,
+  );
+  expect(await creation.tasks(principal, fixture.project.id)).toEqual([]);
+  await fixture.worker();
+  await expect
+    .poll(
+      async () => (await presentations.visualJobs(principal, deck.id))[0].state,
+    )
+    .toBe("succeeded");
+  const newer = await presentations.save(principal, deck.id, saved.revision, {
+    ...saved.document,
+    materials: [
+      ...saved.document.materials,
+      {
+        id: randomUUID(),
+        kind: "text",
+        label: "并行编辑",
+        text: "保留这条编辑",
+        x: 0,
+        y: 500,
+      },
+    ],
+  });
+  await expect(
+    presentations.applyVisual(principal, deck.id, queued.id, newer.revision),
+  ).rejects.toMatchObject({ code: "PRESENTATION_VISUAL_STALE" });
+  const applied = await presentations.applyVisual(
+    principal,
+    deck.id,
+    queued.id,
+    newer.revision,
+    true,
+  );
+  expect(
+    applied.document.materials.some((item) => item.label === "并行编辑"),
+  ).toBe(true);
+  expect(applied.document.slides[0]).toMatchObject({
+    title: slide.title,
+    body: slide.body,
+  });
+  expect(applied.document.slides[0].imageSourceId).toBeTruthy();
+  expect(applied.document.slides[1]).toEqual(other);
+  expect(
+    (
+      await presentations.applyVisual(
+        principal,
+        deck.id,
+        queued.id,
+        saved.revision,
+      )
+    ).revision,
+  ).toBe(applied.revision);
+  const pptx = unzipSync(
+    (await presentations.export(principal, deck.id)).bytes,
+  );
+  expect(strFromU8(pptx["ppt/slides/slide1.xml"])).toContain("<p:pic>");
+  const inside = strFromU8(pptx["ppt/slides/slide2.xml"]);
+  expect(inside).toContain("<p:pic>");
+  expect(inside).toContain("F4FAF1");
+
+  const decision = await presentations.submit(principal, deck.id, {
+    revision: applied.revision,
+    slideId: slide.id,
+    materialIds: [],
+    requestKey: randomUUID(),
+    instruction: "检查当前页的标题位置",
+    reviewSlide: true,
+  });
+  const work = await agent.claim([]);
+  let imageTypes: string[] = [];
+  await new PlanningExecutor(agent, {
+    complete: async (_config, _messages, _budget, _signal, images = []) => {
+      imageTypes = images.map((image) => image.assetId);
+      expect(images[0].bytes.length).toBeGreaterThan(100);
+      return {
+        text: JSON.stringify({
+          slides: [
+            { layout: "cover", title: "检查后标题", body: [], sourceIds: [] },
+          ],
+        }),
+        inputTokens: 2,
+        outputTokens: 2,
+      };
+    },
+  }).execute(work!, new AbortController().signal);
+  expect(imageTypes).toEqual(["current-page-render"]);
+  expect((await presentations.jobs(principal, deck.id))[0]).toMatchObject({
+    state: "succeeded",
+    id: decision.id,
+  });
 });

@@ -147,6 +147,18 @@ export class PgCreationContext {
     return {
       id: r.id,
       projectId: r.project_id,
+      ...(r.presentation_id &&
+      r.presentation_slide_id &&
+      r.presentation_revision !== null
+        ? {
+            presentation: {
+              id: r.presentation_id,
+              slideId: r.presentation_slide_id,
+              revision: r.presentation_revision,
+              appliedRevision: r.presentation_applied_revision,
+            },
+          }
+        : {}),
       requestKey: r.request_key,
       state: r.state,
       prompt: r.input.prompt,

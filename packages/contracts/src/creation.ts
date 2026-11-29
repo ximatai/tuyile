@@ -39,8 +39,7 @@ export function composeCreativePrompt(input: {
     ...(input.style ? [`画面风格：${input.style.text}`] : []),
   ].join("\n\n");
 }
-export const imageInput = z.object({
-  projectId: z.uuid(),
+const imageGenerationFields = z.object({
   requestKey: z.uuid(),
   prompt: z
     .string()
@@ -64,7 +63,26 @@ export const imageInput = z.object({
   textNodeIds: textNodeIds.optional(),
   textCanvasRevision: z.number().int().min(0).max(2147483647).optional(),
 });
+export const imageInput = z.object({
+  projectId: z.uuid(),
+  ...imageGenerationFields.shape,
+});
+export const presentationImageInput = imageGenerationFields
+  .omit({ textCanvasRevision: true })
+  .extend({
+    textNodeIds: z.never().optional(),
+    editSession: z.never().optional(),
+    annotation: z.never().optional(),
+    presentationId: z.uuid(),
+    slideId: z.uuid(),
+    revision: z.number().int().min(0).max(2147483646),
+    count: z.literal(1),
+    format: z.enum(["png", "jpeg", "webp"]),
+  });
+export const imageWorkInput = z.union([imageInput, presentationImageInput]);
 export type ImageInput = z.infer<typeof imageInput>;
+export type PresentationImageInput = z.infer<typeof presentationImageInput>;
+export type ImageWorkInput = z.infer<typeof imageWorkInput>;
 export const SVG_REVISION_MAX_BYTES = 1024 * 1024;
 export interface SvgRevision {
   id: string;
@@ -111,7 +129,13 @@ export interface ImageAsset {
 }
 export interface ImageTask {
   id: string;
-  projectId: string;
+  projectId: string | null;
+  presentation?: {
+    id: string;
+    slideId: string;
+    revision: number;
+    appliedRevision: number | null;
+  };
   requestKey: string;
   state:
     "queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled";

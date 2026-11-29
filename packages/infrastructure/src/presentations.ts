@@ -3,7 +3,10 @@ import type pg from "pg";
 import { isDeepStrictEqual } from "node:util";
 import {
   presentationDocument,
+  presentationRenderInput,
+  retainSlideImage,
   type PresentationAgentInput,
+  type ImageTask,
   type PresentationDocument,
   type PresentationJob,
   type PresentationSnapshot,
@@ -18,6 +21,7 @@ import {
 import sharp from "sharp";
 import { PgAgentRepository } from "./creation/agent.js";
 import { PgCreationContext, asset } from "./creation/context.js";
+import { PgTasksRepository } from "./creation/tasks.js";
 import { PgExtensionsRepository } from "./creation/extensions.js";
 import type { AssetRow } from "./creation/rows.js";
 import { exportPresentationPptx } from "./presentation-pptx.js";
@@ -61,6 +65,7 @@ const jobDto = (row: JobRow): PresentationJob => ({
   slideId: row.input.slideId,
   draft: row.presentation_draft,
   appliedRevision: row.presentation_applied_revision,
+  preserveVisual: row.input.preserveVisual,
 });
 
 const systemMessage = `你是图一乐演示文稿 Agent。根据用户的汇报要求及可信度可核对的材料，组织完整的讲述顺序、逐页标题、正文与讲者备注。
@@ -68,7 +73,9 @@ const systemMessage = `你是图一乐演示文稿 Agent。根据用户的汇报
 只返回 JSON 对象 {"slides":[{"title":"标题","layout":"cover|section|text|image-right","body":["正文"],"notes":"讲者备注","sourceIds":["素材ID"],"imageSourceId":"图片素材ID"}]}。
 notes 与 imageSourceId 可省略。标题最多100字，正文最多6项，每项最多240字，单页来源最多16个。正文亲和简洁，使投影可读。
 sourceIds 只允许引用当前材料提供的 id。只有 cover 和 image-right 可以包含 imageSourceId，它必须出现在 sourceIds 中并属于图片素材；image-right 必须有图。
-整份稿件最多30页。存在 target 时只产出该页的新内容，不处理其他页面。`;
+整体最多30页。存在 target 时只产出该页的新内容，不处理其他页面。
+图片的 role 表示用途。cover-reference 只参考封面构图或风格，page-reference 只参考内页风格，header 和 footer 由页面系统复用于内页；选择实际配图时优先 content。
+可在整份方案顶层给出 style（engineering、warm、forest 之一）。需要额外视觉素材时在该页写 visualPrompt，描述主体和无文字构图，并保留文字区；不要引用未上传的图片 ID。`;
 
 class PresentationRepository extends PgCreationContext {
   async list(p: Principal, offset: number) {
@@ -185,6 +192,42 @@ class PresentationRepository extends PgCreationContext {
       p,
       input.conversationModelId,
     );
+    const visualAssets = input.vision
+      ? [
+          ...new Set(
+            materials.flatMap((material) =>
+              material.kind === "image" ? [material.assetId] : [],
+            ),
+          ),
+        ]
+      : [];
+    if (input.reviewSlide && !target) throw new AppError("NOT_FOUND", 404);
+    const review =
+      input.reviewSlide && target
+        ? presentationRenderInput.parse({
+            slide: target,
+            page:
+              current.document.slides.findIndex(
+                (item) => item.id === target.id,
+              ) + 1,
+            style: current.document.style,
+            materials: current.document.materials.filter(
+              (item) =>
+                item.kind === "image" &&
+                (target.imageSourceId === item.id ||
+                  (!["cover"].includes(target.layout) &&
+                    (item.role === "header" || item.role === "footer"))),
+            ),
+          })
+        : undefined;
+    const reviewIds =
+      review?.materials.flatMap((material) =>
+        material.kind === "image" ? [material.assetId] : [],
+      ) ?? [];
+    if (visualAssets.length + Number(!!review) > 4)
+      throw new AppError("PLANNING_REFERENCE_LIMIT", 409);
+    if ((visualAssets.length || review) && !provider.supportsImages)
+      throw new AppError("PLANNING_IMAGES_UNSUPPORTED", 409);
     const budget = await agent.budget(p);
     checkPlanningBudget(budget);
     const messages: PlanningMessages[] = [
@@ -196,12 +239,29 @@ class PresentationRepository extends PgCreationContext {
           name: current.name,
           instruction: input.instruction,
           target,
+          ...(target?.imageSourceId &&
+            input.preserveVisual !== false && {
+              retainedImageId: target.imageSourceId,
+              visualConstraint:
+                "现有图片和版式由页面系统保留。可专注文案，其他素材最多使用15个来源。",
+            }),
+          style: current.document.style,
+          ...(review && {
+            renderImageId: "current-page-render",
+            reviewGoal:
+              "检查当前页渲染是否可读，以及文字和图片的位置。依据用户的修改指令返回修订页。",
+          }),
           outline: current.document.slides.map(({ title }) => title),
           materials: materials.map(({ id, label, kind, ...data }) => ({
             id,
             label,
             kind,
-            ...("text" in data ? { text: data.text } : {}),
+            ...("text" in data
+              ? { text: data.text }
+              : {
+                  role: data.role ?? "content",
+                  ...(input.vision && { visualAssetId: data.assetId }),
+                }),
           })),
         }),
       },
@@ -221,7 +281,7 @@ class PresentationRepository extends PgCreationContext {
         p.executionVersion,
         input.requestKey,
         inputHash,
-        input,
+        { ...input, ...(review && { review, visualAssets }) },
         JSON.stringify(messages),
         provider.id,
         budget.day,
@@ -231,6 +291,14 @@ class PresentationRepository extends PgCreationContext {
     await this.c.query(
       "INSERT INTO planning_days(user_id,day,held) VALUES($1,$2,1) ON CONFLICT(user_id,day) DO UPDATE SET held=planning_days.held+1",
       [p.id, budget.day],
+    );
+    await this.c.query(
+      "INSERT INTO agent_references(workspace_id,job_id,asset_id) SELECT $1,$2,unnest($3::uuid[])",
+      [
+        p.workspaceId,
+        rows[0].id,
+        [...new Set([...visualAssets, ...reviewIds])],
+      ],
     );
     return jobDto(rows[0]);
   }
@@ -270,16 +338,13 @@ class PresentationRepository extends PgCreationContext {
     if (targetId && (!target || job.presentation_draft.slides.length !== 1))
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     const slides = target
-      ? current.document.slides.map((slide) =>
-          slide.id === target.id
-            ? {
-                ...job.presentation_draft!.slides[0],
-                id: slide.id,
-                x: slide.x,
-                y: slide.y,
-              }
-            : slide,
-        )
+      ? current.document.slides.map((slide) => {
+          if (slide.id !== target.id) return slide;
+          const proposal = job.presentation_draft!.slides[0];
+          const preserve = job.input.preserveVisual !== false;
+          const next = { ...proposal, id: slide.id, x: slide.x, y: slide.y };
+          return preserve ? retainSlideImage(next, slide) : next;
+        })
       : job.presentation_draft.slides.map((slide, index) => ({
           ...slide,
           id: randomUUID(),
@@ -288,6 +353,10 @@ class PresentationRepository extends PgCreationContext {
         }));
     const document = presentationDocument.safeParse({
       ...current.document,
+      ...(!targetId &&
+        job.presentation_draft.style && {
+          style: job.presentation_draft.style,
+        }),
       slides,
     });
     if (!document.success)
@@ -298,6 +367,114 @@ class PresentationRepository extends PgCreationContext {
       [jobId, result.revision],
     );
     return result;
+  }
+  async visualJobs(p: Principal, id: string): Promise<ImageTask[]> {
+    await this.read(p, id);
+    return new PgTasksRepository(
+      this.c,
+      this.masterKey,
+      this.fakeAllowed,
+    ).presentationJobs(p, id);
+  }
+  async cancelVisual(p: Principal, id: string, taskId: string) {
+    await this.read(p, id, true);
+    if (
+      !(
+        await this.c.query(
+          "SELECT 1 FROM image_tasks WHERE id=$1 AND presentation_id=$2 AND workspace_id=$3",
+          [taskId, id, p.workspaceId],
+        )
+      ).rowCount
+    )
+      throw new AppError("NOT_FOUND", 404);
+    await new PgTasksRepository(
+      this.c,
+      this.masterKey,
+      this.fakeAllowed,
+    ).cancel(p, taskId);
+  }
+  async applyVisual(
+    p: Principal,
+    id: string,
+    taskId: string,
+    revision: number,
+    acceptNewer = false,
+  ) {
+    const current = await this.read(p, id, true);
+    const { rows } = await this.c.query<{
+      presentation_applied_revision: number | null;
+      presentation_slide_id: string;
+      presentation_revision: number;
+      state: string;
+      asset_id: string | null;
+    }>(
+      `SELECT t.state,t.presentation_applied_revision,t.presentation_slide_id,t.presentation_revision,a.id AS asset_id
+       FROM image_tasks t
+       LEFT JOIN image_outputs o ON o.workspace_id=t.workspace_id AND o.task_id=t.id AND o.ordinal=0
+       LEFT JOIN image_assets a ON a.workspace_id=t.workspace_id AND a.id=o.asset_id AND a.state='ready'
+       WHERE t.workspace_id=$1 AND t.presentation_id=$2 AND t.id=$3 FOR UPDATE OF t`,
+      [p.workspaceId, id, taskId],
+    );
+    const task = rows[0];
+    if (!task) throw new AppError("NOT_FOUND", 404);
+    if (task.presentation_applied_revision !== null) return current;
+    if (current.revision !== revision)
+      throw new AppError("PRESENTATION_CONFLICT", 409);
+    if (task.presentation_revision !== revision && !acceptNewer)
+      throw new AppError("PRESENTATION_VISUAL_STALE", 409);
+    if (task.state !== "succeeded" || !task.asset_id)
+      throw new AppError("PRESENTATION_VISUAL_UNAVAILABLE", 409);
+    const slide = current.document.slides.find(
+      (item) => item.id === task.presentation_slide_id,
+    );
+    if (!slide) throw new AppError("NOT_FOUND", 404);
+    const oldImage = slide.imageSourceId;
+    const existing = current.document.materials.find(
+      (item) =>
+        item.kind === "image" &&
+        item.assetId === task.asset_id &&
+        (!item.role || item.role === "content"),
+    );
+    const materialId = existing?.id ?? randomUUID();
+    const next = presentationDocument.safeParse({
+      ...current.document,
+      materials: existing
+        ? current.document.materials
+        : [
+            ...current.document.materials,
+            {
+              id: materialId,
+              kind: "image",
+              role: "content",
+              label: `${slide.title} · 配图`,
+              assetId: task.asset_id,
+              x: slide.x,
+              y: Math.min(100000, slide.y + 224),
+            },
+          ],
+      slides: current.document.slides.map((item) =>
+        item.id === slide.id
+          ? {
+              ...item,
+              layout: item.layout === "cover" ? "cover" : "image-right",
+              sourceIds: [
+                ...new Set([
+                  ...item.sourceIds.filter((source) => source !== oldImage),
+                  materialId,
+                ]),
+              ],
+              imageSourceId: materialId,
+            }
+          : item,
+      ),
+    });
+    if (!next.success) throw new AppError("PRESENTATION_VISUAL_LIMIT", 409);
+    const saved = await this.save(p, id, revision, next.data);
+    await this.c.query(
+      "UPDATE image_tasks SET presentation_applied_revision=$2 WHERE id=$1",
+      [taskId, saved.revision],
+    );
+    return saved;
   }
   async exportInputs(p: Principal, id: string) {
     const current = await this.read(p, id);
@@ -371,6 +548,27 @@ export class PgPresentations {
   }
   apply(p: Principal, id: string, jobId: string) {
     return this.tx.write((c) => this.repo(c).apply(p, id, jobId), [p.id]);
+  }
+  visualJobs(p: Principal, id: string) {
+    return this.tx.read((c) => this.repo(c).visualJobs(p, id));
+  }
+  cancelVisual(p: Principal, id: string, taskId: string) {
+    return this.tx.write(
+      (c) => this.repo(c).cancelVisual(p, id, taskId),
+      [p.id],
+    );
+  }
+  applyVisual(
+    p: Principal,
+    id: string,
+    taskId: string,
+    revision: number,
+    acceptNewer = false,
+  ) {
+    return this.tx.write(
+      (c) => this.repo(c).applyVisual(p, id, taskId, revision, acceptNewer),
+      [p.id],
+    );
   }
   async export(p: Principal, id: string) {
     const { current, assets } = await this.tx.read((c) =>

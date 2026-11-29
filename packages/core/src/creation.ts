@@ -1,5 +1,5 @@
 import type { ExternalAgentAccess } from "./external-agent.js";
-import { imageInput, composeCreativePrompt } from "@tuyile/contracts";
+import { imageWorkInput, composeCreativePrompt } from "@tuyile/contracts";
 import { createToolRegistry, type ToolRegistry } from "./tools.js";
 import type { ToolBinding } from "@tuyile/contracts";
 import { ImageOperations } from "./image-operations.js";
@@ -11,7 +11,13 @@ export * from "./creation-ports.js";
 export * from "./image-operations.js";
 import { AppError } from "./index.js";
 import type { ImageExecutionConfig } from "./provider-config.js";
-import type { ImageInput, ImagePolicy, Principal } from "@tuyile/contracts";
+import type {
+  ImageInput,
+  ImageWorkInput,
+  PresentationImageInput,
+  ImagePolicy,
+  Principal,
+} from "@tuyile/contracts";
 export const ASSET_RESERVE = 21 * 1024 * 1024;
 export const defaultImagePolicy: ImagePolicy = {
   imageLimit: 100,
@@ -41,7 +47,7 @@ export function shanghaiDay(now = new Date()) {
   }).format(now);
 }
 export function checkImageSpec(
-  input: ImageInput,
+  input: ImageWorkInput,
   policy: ImagePolicy,
   models: string[],
 ) {
@@ -99,7 +105,7 @@ export interface WorkItem {
   id: string;
   userId: string;
   workspaceId: string;
-  input: ImageInput;
+  input: ImageWorkInput;
   deadline: Date;
   providerId: string;
   tool: ToolBinding;
@@ -117,6 +123,10 @@ export class CreationService extends ImageOperations {
     super(store, registry);
   }
   async submit(p: Principal, input: ImageInput) {
+    if (!(await this.files.freeSpace())) throw new AppError("DISK_LOW", 507);
+    return this.admit(p, input);
+  }
+  async submitPresentation(p: Principal, input: PresentationImageInput) {
     if (!(await this.files.freeSpace())) throw new AppError("DISK_LOW", 507);
     return this.admit(p, input);
   }
@@ -225,10 +235,10 @@ export class ImageCallError extends Error {
 }
 /** Finalize once, stripping stored composition metadata before the protocol adapter. */
 export function imageDispatchInput(
-  input: ImageInput,
+  input: ImageWorkInput,
   finalPrompt?: string,
-): ImageInput {
-  const parsed = imageInput.parse(input);
+): ImageWorkInput {
+  const parsed = imageWorkInput.parse(input);
   return {
     ...parsed,
     prompt: finalPrompt ?? composeCreativePrompt(input),
@@ -239,7 +249,7 @@ export function imageDispatchInput(
 export interface ImageProvider {
   generate(
     config: ImageExecutionConfig,
-    input: ImageInput,
+    input: ImageWorkInput,
     references: Uint8Array[],
     signal: AbortSignal,
     onUsage?: (usage: import("./model-usage.js").ModelUsage) => Promise<void>,

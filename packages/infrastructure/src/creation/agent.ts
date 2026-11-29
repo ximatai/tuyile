@@ -19,6 +19,7 @@ import {
   type AgentPlanVersion,
   type PlanRevisionInput,
   type PresentationDraft,
+  presentationRenderInput,
 } from "@tuyile/contracts";
 import { PgCreationContext, asset } from "./context.js";
 const hash = (v: unknown) =>
@@ -225,6 +226,11 @@ export class PgAgentRepository
         messages: row.messages,
         deadline: row.deadline,
         presentation: !!row.presentation_id,
+        ...(row.presentation_id &&
+          row.input.review && {
+            review: presentationRenderInput.parse(row.input.review),
+            visualAssets: row.input.visualAssets,
+          }),
       };
       if (
         !row.enabled ||
@@ -393,6 +399,10 @@ export class PgAgentRepository
         presentationResult ?? null,
       ],
     );
+    if (row.presentation_id)
+      await this.c.query("DELETE FROM agent_references WHERE job_id=$1", [
+        work.id,
+      ]);
     if (result) {
       const ids = [
         ...new Set(result.steps.flatMap((step) => step.referenceIds)),

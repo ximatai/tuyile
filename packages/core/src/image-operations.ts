@@ -14,7 +14,7 @@ import { checkAdmissionBudget } from "./creation-policy.js";
 import type { CreationStore } from "./creation-ports.js";
 import type {
   Principal,
-  ImageInput,
+  ImageWorkInput,
   ImagePolicy,
   ProviderInput,
   ReviewTask,
@@ -26,7 +26,7 @@ export class ImageOperations {
   ) {}
   async admit(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     tool: ToolBinding = defaultTool(input),
     external?: ExternalAgentAccess,
   ) {
@@ -39,12 +39,15 @@ export class ImageOperations {
         external,
       );
       if (existing) return existing;
-      const textSources = await r.tasks.resolveTextSources(
-        p,
-        input.projectId,
-        input.textNodeIds ?? [],
-        input.textCanvasRevision,
-      );
+      const textSources =
+        "projectId" in input
+          ? await r.tasks.resolveTextSources(
+              p,
+              input.projectId,
+              input.textNodeIds ?? [],
+              input.textCanvasRevision,
+            )
+          : [];
       if (composeCreativePrompt({ ...input, textSources }).length > 12000)
         throw new AppError("PROMPT_TOO_LONG", 400);
       await r.extensions.registerTools(this.registry.list());
@@ -70,7 +73,7 @@ export class ImageOperations {
         provider.id,
         tool,
         textSources,
-        !external,
+        !external && "projectId" in input,
       );
       await r.quota.reserve(p, task.id, snapshot);
       await r.assets.pin(p, task.id, input.referenceIds);

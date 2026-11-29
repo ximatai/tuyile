@@ -131,3 +131,16 @@
 .presentation-candidate {
   margin: 0 0 14px;
 }
+.presentation-visual-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+  border: 1px solid #dce6f1;
+}
+.presentation-visual-result {
+  width: min(100%, 216px);
+  max-height: 140px;
+  object-fit: contain;
+  object-position: left;
+}

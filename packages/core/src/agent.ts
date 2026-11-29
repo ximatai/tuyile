@@ -25,6 +25,7 @@ import {
   type PlanRevisionInput,
   presentationDraft,
   type PresentationDraft,
+  type PresentationRenderInput,
 } from "@tuyile/contracts";
 import { AppError } from "./index.js";
 import type { CreationStore } from "./creation-ports.js";
@@ -134,25 +135,47 @@ export function checkPlanningBudget(b: PlanningBudget) {
   if (b.recent >= 6) throw new AppError("SUBMISSION_RATE", 429);
   if (b.used + b.held >= b.limit) throw new AppError("PLANNING_QUOTA", 409);
 }
+export type PresentationRenderer = (
+  input: PresentationRenderInput,
+  images: ReadonlyMap<string, Uint8Array>,
+) => Promise<Uint8Array>;
+
 export class AgentService {
   constructor(
     private readonly store: CreationStore,
     private readonly files?: Pick<ImageFiles, "freeSpace" | "read">,
     private readonly registry: ToolRegistry = createToolRegistry(),
+    private readonly renderPresentation?: PresentationRenderer,
   ) {}
   async references(
     work: PlanningWork,
   ): Promise<import("./extensions.js").PlanningImage[]> {
     const assets = await this.store.read((r) => r.agent.references(work));
-    if (assets.length > 4) throw new AppError("PLANNING_REFERENCE_LIMIT", 409);
+    if (assets.length > (work.review ? 6 : 4))
+      throw new AppError("PLANNING_REFERENCE_LIMIT", 409);
     if (assets.length && !this.files)
       throw new AppError("REFERENCE_UNAVAILABLE", 409);
     const images = [];
+    const previews = new Map<string, Uint8Array>();
     for (const asset of assets) {
       const bytes = await this.files!.read(asset, true);
       if (!bytes.length || bytes.length > 1024 * 1024)
         throw new AppError("REFERENCE_UNAVAILABLE", 409);
-      images.push({ assetId: asset.id, bytes });
+      previews.set(asset.id, bytes);
+      if (!work.review || work.visualAssets?.includes(asset.id))
+        images.push({ assetId: asset.id, bytes });
+    }
+    if (work.review) {
+      if (!this.renderPresentation)
+        throw new AppError("REFERENCE_UNAVAILABLE", 409);
+      try {
+        const bytes = await this.renderPresentation(work.review, previews);
+        if (!bytes.length || bytes.length > 1024 * 1024)
+          throw new Error("render size");
+        images.push({ assetId: "current-page-render", bytes });
+      } catch {
+        throw new AppError("REFERENCE_UNAVAILABLE", 409);
+      }
     }
     return images;
   }
@@ -535,6 +558,8 @@ export interface PlanningWork {
   messages: PlanningMessages[];
   deadline: Date;
   presentation?: boolean;
+  review?: PresentationRenderInput;
+  visualAssets?: string[];
 }
 export interface PlanningDispatch {
   attemptId: string;

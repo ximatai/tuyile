@@ -1,8 +1,8 @@
 import { composeCreativePrompt } from "@tuyile/contracts";
 import {
-  imageInput,
+  imageWorkInput,
   toolBinding,
-  type ImageInput,
+  type ImageWorkInput,
   type ToolBinding,
   type ToolView,
 } from "@tuyile/contracts";
@@ -15,7 +15,7 @@ export interface ToolContext {
 export interface TrustedImageTool {
   readonly definition: Omit<ToolView, "enabled" | "revoked">;
   execute(
-    input: Readonly<ImageInput>,
+    input: Readonly<ImageWorkInput>,
     context: ToolContext,
   ): Promise<Uint8Array>;
 }
@@ -55,8 +55,8 @@ export class ToolRegistry {
       revoked: false,
     }));
   }
-  validate(binding: ToolBinding, input: ImageInput) {
-    const parsed = imageInput.parse(input),
+  validate(binding: ToolBinding, input: ImageWorkInput) {
+    const parsed = imageWorkInput.parse(input),
       t = this.require(binding);
     if (composeCreativePrompt(parsed).length > 12000)
       throw new AppError("PROMPT_TOO_LONG", 400);
@@ -67,7 +67,11 @@ export class ToolRegistry {
       throw new AppError("TOOL_INPUT_UNSUPPORTED", 409);
     return parsed;
   }
-  async execute(binding: ToolBinding, input: ImageInput, context: ToolContext) {
+  async execute(
+    binding: ToolBinding,
+    input: ImageWorkInput,
+    context: ToolContext,
+  ) {
     const parsed = this.validate(binding, input),
       tool = this.require(binding);
     let calls = 0;
@@ -98,7 +102,7 @@ export class ToolRegistry {
   }
 }
 export const defaultTool = (
-  input: Pick<ImageInput, "referenceIds">,
+  input: Pick<ImageWorkInput, "referenceIds">,
 ): ToolBinding => ({
   id: input.referenceIds.length ? "image.edit" : "image.generate",
   version: 1,

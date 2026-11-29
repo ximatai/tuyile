@@ -24,6 +24,11 @@ import {
 import {
   layoutPresentationSlide,
   presentationSize,
+  presentationImageRoles,
+  presentationStyles,
+  retainSlideImage,
+  type ImageTask,
+  type PresentationImageInput,
   type PresentationDocument,
   type PresentationJob,
   type PresentationSlide,
@@ -32,9 +37,18 @@ import {
 } from "@tuyile/contracts";
 import { ApiError, client } from "./api";
 import { useSessionState } from "./session-state";
+import { PresentationVisualDialog } from "./presentation-visual-dialog";
 import "./presentations.css";
 
 const imageUrl = (id: string) => `/api/images/assets/${id}/preview`;
+const roleLabels = {
+  content: "内容配图",
+  "cover-reference": "封面参考",
+  "page-reference": "内页参考",
+  header: "内页页眉",
+  footer: "内页页脚",
+};
+const styleLabels = { engineering: "工程蓝", warm: "暖棕", forest: "森林绿" };
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : "请求未完成。";
 
@@ -119,12 +133,17 @@ function SlidePreview({
   slide,
   page,
   materials,
+  style,
 }: {
   slide: PresentationSlide;
   page: number;
   materials: PresentationDocument["materials"];
+  style?: PresentationDocument["style"];
 }) {
-  const { background, elements } = layoutPresentationSlide(slide, page);
+  const { background, elements } = layoutPresentationSlide(slide, page, {
+    materials,
+    style,
+  });
   return (
     <div
       className="presentation-slide-preview"
@@ -200,6 +219,22 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         ? 900
         : false,
   });
+  const visuals = useQuery({
+    queryKey: ["presentation-visuals", id],
+    queryFn: ({ signal }) =>
+      api<{ tasks: ImageTask[] }>(`${endpoint}/visuals`, undefined, signal),
+    refetchInterval: (query) =>
+      query.state.data?.tasks.some((task) =>
+        ["queued", "running"].includes(task.state),
+      )
+        ? 900
+        : false,
+  });
+  const [visual, setVisual] = useState<PresentationSlide>();
+  const [vision, setVision] = useState(false);
+  const [reviewSlide, setReviewSlide] = useState(false);
+  const [preserveVisual, setPreserveVisual] = useState(true);
+  const visualRetry = useRef<{ fingerprint: string; key: string }>(null);
   const [draft, setDraft] = useState<{
     document: PresentationDocument;
     revision: number;
@@ -337,6 +372,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               slide={slide}
               page={index + 1}
               materials={document.materials}
+              style={document.style}
             />
           </div>
         ),
@@ -391,6 +427,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       <div className="presentation-workspace-toolbar">
         <Link to="/presentations">演示文稿</Link>
         <h1>{load.data.name}</h1>
+        <Select
+          aria-label="演示主题"
+          value={document.style ?? "engineering"}
+          disabled={busy}
+          options={presentationStyles.map((value) => ({
+            value,
+            label: styleLabels[value],
+          }))}
+          onChange={(style) => change({ ...document, style })}
+        />
+
         <Button
           disabled={!draft || busy}
           onClick={() =>
@@ -593,6 +640,33 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   >
                     {item.label}
                   </Checkbox>
+                  {item.kind === "image" && (
+                    <Select
+                      size="small"
+                      aria-label={`${item.label}用途`}
+                      value={item.role ?? "content"}
+                      disabled={busy}
+                      options={presentationImageRoles.map((value) => ({
+                        value,
+                        label: roleLabels[value],
+                      }))}
+                      onChange={(role) =>
+                        change({
+                          ...document,
+                          materials: document.materials.map((material) =>
+                            material.kind === "image"
+                              ? material.id === item.id
+                                ? { ...material, role }
+                                : ["header", "footer"].includes(role) &&
+                                    material.role === role
+                                  ? { ...material, role: "content" }
+                                  : material
+                              : material,
+                          ),
+                        })
+                      }
+                    />
+                  )}
                   <Button
                     type="button"
                     disabled={
@@ -616,6 +690,15 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               ))}
             </fieldset>
           )}
+          {document.materials.some((item) => item.kind === "image") && (
+            <Checkbox
+              checked={vision}
+              disabled={busy}
+              onChange={(event) => setVision(event.target.checked)}
+            >
+              让 Agent 查看所选图片（最多 4 张）
+            </Checkbox>
+          )}
           <Select
             value={target ?? "all"}
             aria-label="修改范围"
@@ -629,6 +712,24 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             ]}
             onChange={(value) => setTarget(value === "all" ? undefined : value)}
           />
+          {target && (
+            <Checkbox
+              checked={preserveVisual}
+              disabled={busy}
+              onChange={(event) => setPreserveVisual(event.target.checked)}
+            >
+              保留本页已采用的配图
+            </Checkbox>
+          )}
+          {target && (
+            <Checkbox
+              disabled={busy}
+              checked={reviewSlide}
+              onChange={(event) => setReviewSlide(event.target.checked)}
+            >
+              让 Agent 检查本页渲染图
+            </Checkbox>
+          )}
           <Button
             className="primary"
             disabled={busy || !instruction.trim()}
@@ -640,6 +741,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   instruction: instruction.trim(),
                   materialIds: selectedSources,
                   slideId: target,
+                  ...(vision && { vision: true }),
+                  ...(target && reviewSlide && { reviewSlide: true }),
+                  ...(target && !preserveVisual && { preserveVisual: false }),
                 };
                 const fingerprint = JSON.stringify(input);
                 if (retry.current?.fingerprint !== fingerprint)
@@ -778,6 +882,14 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 <Button
                   type="button"
                   disabled={busy}
+                  onClick={() => setVisual(activeSlide)}
+                >
+                  生成本页配图
+                </Button>
+
+                <Button
+                  type="button"
+                  disabled={busy}
                   onClick={async () => {
                     if (
                       !(await confirm(`移除放映页面「${activeSlide.title}」？`))
@@ -798,8 +910,142 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               </div>
             </section>
           )}
+          {visuals.error && (
+            <Alert type="error" title={errorText(visuals.error)} />
+          )}
+          {!!visuals.data?.tasks.length && (
+            <section className="presentation-selected">
+              <h3>配图任务</h3>
+              {visuals.data.tasks.map((task) => {
+                const page = document.slides.find(
+                  (slide) => slide.id === task.presentation?.slideId,
+                );
+                const output = task.outputs.find((item) => !item.deleted);
+                const canCancel =
+                  task.state === "queued" || task.state === "running";
+                return (
+                  <article key={task.id} className="presentation-job">
+                    <strong>{page?.title ?? "已移除页面"}</strong>
+                    <span>
+                      {
+                        {
+                          queued: "排队中",
+                          running: "生成中",
+                          succeeded: "已生成",
+                          partial: "部分完成",
+                          failed: "未完成",
+                          cancelled: "已取消",
+                        }[task.state]
+                      }
+                    </span>
+                    {task.errorCode && (
+                      <small>{new ApiError(task.errorCode).message}</small>
+                    )}
+                    {output && (
+                      <img
+                        className="presentation-visual-result"
+                        src={imageUrl(output.id)}
+                        alt="生成的配图"
+                      />
+                    )}
+                    {output &&
+                      page &&
+                      task.presentation?.appliedRevision === null && (
+                        <Button
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void run(async () => {
+                              const current = await save();
+                              const acceptNewer =
+                                task.presentation?.revision !==
+                                current.revision;
+                              if (
+                                acceptNewer &&
+                                !(await confirm(
+                                  "这张配图为较早的文稿版本生成。采用会替换当前页面的配图，请确认已核对页面和结果。",
+                                ))
+                              )
+                                return;
+                              const saved = await api<PresentationSnapshot>(
+                                `${endpoint}/visuals/${task.id}/apply`,
+                                { revision: current.revision, acceptNewer },
+                                lifetime.current!.signal,
+                              );
+                              state.queries.setQueryData(
+                                ["presentation", id],
+                                saved,
+                              );
+                              await visuals.refetch();
+                            })
+                          }
+                        >
+                          {task.presentation?.revision === load.data.revision &&
+                          !draft
+                            ? "采用为本页配图"
+                            : "复核较早版本的配图"}
+                        </Button>
+                      )}
+                    {canCancel && (
+                      <Button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void run(async () => {
+                            await api(
+                              `${endpoint}/visuals/${task.id}/cancel`,
+                              {},
+                              lifetime.current!.signal,
+                            );
+                            await visuals.refetch();
+                          })
+                        }
+                      >
+                        取消配图任务
+                      </Button>
+                    )}
+                  </article>
+                );
+              })}
+            </section>
+          )}
         </aside>
       </div>
+      {visual && (
+        <PresentationVisualDialog
+          key={visual.id}
+          slide={visual}
+          materials={document.materials}
+          csrfToken={csrfToken}
+          busy={busy}
+          onCancel={() => {
+            if (!busy) setVisual(undefined);
+          }}
+          onSubmit={(
+            input: Omit<
+              PresentationImageInput,
+              "presentationId" | "revision" | "requestKey"
+            >,
+          ) =>
+            void run(async () => {
+              const current = await save();
+              const content = { ...input, revision: current.revision };
+              const fingerprint = JSON.stringify(content);
+              if (visualRetry.current?.fingerprint !== fingerprint)
+                visualRetry.current = { fingerprint, key: crypto.randomUUID() };
+              await api(
+                `${endpoint}/visuals`,
+                { ...content, requestKey: visualRetry.current.key },
+                lifetime.current!.signal,
+              );
+              visualRetry.current = null;
+              setVisual(undefined);
+              await visuals.refetch();
+            })
+          }
+        />
+      )}
+
       <Modal
         title="添加文案"
         open={materialDialog}
@@ -885,9 +1131,35 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         {candidate?.draft?.slides.map((slide, index) => (
           <section key={index} className="presentation-candidate">
             <SlidePreview
-              slide={{ ...slide, id: "", x: 0, y: 0 }}
-              page={index + 1}
+              slide={{
+                ...(candidate.slideId && candidate.preserveVisual !== false
+                  ? (() => {
+                      const original = document.slides.find(
+                        (item) => item.id === candidate.slideId,
+                      );
+                      return original
+                        ? retainSlideImage(slide, original)
+                        : slide;
+                    })()
+                  : slide),
+                id: "",
+                x: 0,
+                y: 0,
+              }}
+              page={
+                candidate.slideId
+                  ? Math.max(
+                      1,
+                      document.slides.findIndex(
+                        (item) => item.id === candidate.slideId,
+                      ) + 1,
+                    )
+                  : index + 1
+              }
               materials={document.materials}
+              style={
+                (!candidate.slideId && candidate.draft?.style) || document.style
+              }
             />
             <details>
               <summary>查看本页完整文字</summary>

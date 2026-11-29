@@ -92,7 +92,8 @@ export class CompatiblePlanningProvider implements PlanningProvider {
         );
         if (input.kind === "presentation") {
           const image = input.materials.find(
-            (item: { kind: string }) => item.kind === "image",
+            (item: { kind: string; role?: string }) =>
+              item.kind === "image" && (!item.role || item.role === "content"),
           );
           const text = input.materials.find(
             (item: { kind: string }) => item.kind === "text",

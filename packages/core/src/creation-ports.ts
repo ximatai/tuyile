@@ -3,7 +3,7 @@ import type { AgentRepository } from "./agent.js";
 import type { ExtensionsRepository } from "./extensions.js";
 import type { ImageCapability, ToolBinding } from "@tuyile/contracts";
 import type {
-  ImageInput,
+  ImageWorkInput,
   ImagePolicy,
   ImageTask,
   ImageUsage,
@@ -46,13 +46,13 @@ export interface TasksRepository {
   ): Promise<import("@tuyile/contracts").TextSource[]>;
   existingAdmission(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     tool: ToolBinding,
     external?: ExternalAgentAccess,
   ): Promise<ImageTask | null>;
   insert(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     snapshot: AdmissionSnapshot,
     providerId: string,
     tool: ToolBinding,
@@ -96,7 +96,7 @@ export interface AssetsRepository {
 export interface QuotaRepository {
   admission(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     day?: string,
   ): Promise<AdmissionSnapshot>;
   reserve(
@@ -117,7 +117,7 @@ export interface QuotaRepository {
   ): Promise<void>;
 }
 export interface ProvidersRepository {
-  current(input?: Pick<ImageInput, "model" | "modelSelectionId">): Promise<{
+  current(input?: Pick<ImageWorkInput, "model" | "modelSelectionId">): Promise<{
     id: string;
     models: string[];
     capabilities: ImageCapability[];
