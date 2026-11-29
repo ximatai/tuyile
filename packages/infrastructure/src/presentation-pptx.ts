@@ -27,6 +27,15 @@ export async function exportPresentationPptx(
   presentation.defineLayout({ name: "Tuyile 16:9", ...presentationSize });
   presentation.layout = "Tuyile 16:9";
   presentation.title = title;
+  const lang =
+    /\p{Script=Han}/u.test(title) ||
+    document.slides.some((page) =>
+      [page.title, ...page.body, page.notes ?? ""].some((text) =>
+        /\p{Script=Han}/u.test(text),
+      ),
+    )
+      ? "zh-CN"
+      : "en-US";
   const assets = new Map(
     document.materials.flatMap((material) =>
       material.kind === "image" ? [[material.id, material.assetId]] : [],
@@ -43,6 +52,7 @@ export async function exportPresentationPptx(
         slide.addText(element.text, {
           ...element.box,
           fontSize: element.fontSize,
+          lang,
           color: element.color,
           bold: element.bold,
           margin: 0,
@@ -70,6 +80,7 @@ export async function exportPresentationPptx(
             showTitle: false,
             catAxisLabelFontSize: 10,
             valAxisLabelFontSize: 10,
+            lang,
           },
         );
         continue;

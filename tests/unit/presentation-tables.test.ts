@@ -31,3 +31,31 @@ it("preserves source labels and uses only validated numeric columns", () => {
     ]),
   ).toBeUndefined();
 });
+
+it("lays out concise points separately and keeps a wide image outside the copy column", async () => {
+  const { layoutPresentationSlide } = await import("@tuyile/contracts");
+  const slide = {
+    id: "slide",
+    title: "界面演示",
+    layout: "image-right" as const,
+    body: ["先把素材放上画布", "审阅方案并提交", "回到项目检查结果"],
+    sourceIds: ["image"],
+    imageSourceId: "image",
+    x: 0,
+    y: 0,
+  };
+  const layout = layoutPresentationSlide(slide, 3);
+  const rows = layout.elements.filter(
+    (element) => element.kind === "text" && slide.body.includes(element.text),
+  );
+  const illustration = layout.elements.find(
+    (element) => element.kind === "image",
+  )!;
+  expect(rows).toHaveLength(3);
+  for (const [i, row] of rows.entries()) {
+    expect(row.box.x + row.box.w).toBeLessThan(illustration.box.x);
+    if (rows[i + 1])
+      expect(row.box.y + row.box.h).toBeLessThan(rows[i + 1].box.y);
+  }
+  expect(illustration.box.w).toBeGreaterThan(6);
+});

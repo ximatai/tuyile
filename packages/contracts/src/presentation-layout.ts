@@ -58,13 +58,15 @@ export function layoutPresentationSlide(
   const dark = cover || section;
   const image = slide.imageSourceId;
   const chart = slide.chart;
-  const textWidth = image || chart ? 5.7 : 11.7;
+  const textWidth = chart || (cover && image) ? 5.7 : image ? 5.0 : 11.7;
   const elements: SlideElement[] = [];
   if (image) {
     elements.push({
       kind: "image",
       sourceId: image,
-      box: { x: 6.8, y: cover ? 0.6 : 1.55, w: 5.75, h: cover ? 6.3 : 4.9 },
+      box: cover
+        ? { x: 6.8, y: 0.6, w: 5.75, h: 6.3 }
+        : { x: 6.1, y: 1.76, w: 6.45, h: 4.7 },
     });
   }
   if (chart) {
@@ -104,23 +106,48 @@ export function layoutPresentationSlide(
   elements.push({
     kind: "text",
     text: slide.title,
-    box: { x: 0.78, y: dark ? 2 : 0.66, w: textWidth, h: dark ? 1.5 : 1.24 },
-    fontSize: dark ? 42 : 31,
+    box: {
+      x: 0.78,
+      y: dark ? 2 : 0.66,
+      w: cover ? textWidth : 11.7,
+      h: dark ? 1.5 : 1.05,
+    },
+    fontSize: dark ? 42 : 32,
     color: dark ? "FFFFFF" : palette.ink,
     bold: true,
   });
-  if (slide.body.length) {
+  const media = !!image || !!chart;
+  const shortRows =
+    !dark &&
+    slide.body.length >= 2 &&
+    slide.body.length <= 4 &&
+    slide.body.every(
+      (line) => line.length <= (media ? 36 : 56) && !line.includes("\n"),
+    );
+  const color = dark ? palette.tint : palette.secondary;
+  if (shortRows) {
+    const rowHeight = media ? 0.8 : 0.94;
+    const rowStep = media ? 0.9 : 1.03;
+    for (const [index, line] of slide.body.entries())
+      elements.push({
+        kind: "text",
+        text: line,
+        box: { x: 0.78, y: 2.08 + index * rowStep, w: textWidth, h: rowHeight },
+        fontSize: media ? 19 : 26,
+        color,
+      });
+  } else if (slide.body.length) {
     elements.push({
       kind: "text",
       text: slide.body.join("\n"),
       box: {
         x: 0.78,
-        y: dark ? 3.65 : 2.2,
+        y: dark ? 3.57 : 2.05,
         w: textWidth,
-        h: dark ? 2.58 : 4.22,
+        h: dark ? 2.58 : 4.32,
       },
-      fontSize: image || chart ? 18 : 22,
-      color: dark ? palette.tint : palette.secondary,
+      fontSize: media ? 19 : 22,
+      color,
     });
   }
   elements.push({

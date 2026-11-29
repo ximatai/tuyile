@@ -122,6 +122,8 @@ it("plans independently, pins images, applies idempotently and exports editable 
   const files = unzipSync(exported.bytes);
   expect(strFromU8(files["ppt/slides/slide1.xml"])).toContain("软件介绍");
   const page = strFromU8(files["ppt/slides/slide2.xml"]);
+  expect(page).not.toContain("Noto Sans CJK SC");
+  expect(page).toContain('lang="zh-CN"');
   expect(page).toContain("<p:pic>");
   expect(page).toContain("集中管理任务");
   expect(strFromU8(files["ppt/notesSlides/notesSlide2.xml"])).toContain(
@@ -398,7 +400,9 @@ it("scopes edits around locked pages, preserves source data, and restores an imm
   const native = unzipSync(
     (await presentations.export(principal, deck.id)).bytes,
   );
-  expect(strFromU8(native["ppt/charts/chart1.xml"])).toContain("<c:v>38</c:v>");
+  const chartXml = strFromU8(native["ppt/charts/chart1.xml"]);
+  expect(chartXml).toContain("<c:v>38</c:v>");
+  expect(chartXml).toContain('lang="zh-CN"');
   expect(
     Object.keys(native).some(
       (file) => file.startsWith("ppt/embeddings/") && file.endsWith(".xlsx"),
