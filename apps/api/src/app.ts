@@ -1,3 +1,4 @@
+import { presentationRoutes } from "./presentation-routes.js";
 import packageMetadata from "../../../package.json" with { type: "json" };
 const { version } = packageMetadata;
 import { modelCatalogRoutes } from "./model-catalog-routes.js";
@@ -62,6 +63,7 @@ export function createApp(
   catalog?: import("@tuyile/core").ModelCatalogService,
   demo?: import("@tuyile/core").DemoService,
   externalAgent?: PgExternalAgentTokens,
+  presentations?: import("@tuyile/infrastructure").PgPresentations,
 ) {
   const app = new Hono<ApiEnv>();
   app.use("*", async (c, next) => {
@@ -94,23 +96,25 @@ export function createApp(
     bodyLimit({
       maxSize: /^\/api\/projects\/[^/]+\/canvas(?:\/copy)?$/.test(c.req.path)
         ? CANVAS_REQUEST_MAX_BYTES
-        : c.req.path === "/api/images/tasks"
-          ? 256 * 1024
-          : c.req.path.startsWith("/api/model-admin/") ||
-              c.req.path.startsWith("/api/agent/") ||
-              /^\/api\/projects\/[^/]+\/(canvas|draft)/.test(c.req.path)
-            ? 1024 * 1024
-            : svgRevisionPath.test(c.req.path)
-              ? SVG_REVISION_MAX_BYTES
-              : c.req.path === "/api/images/uploads"
-                ? 20 * 1024 * 1024
-                : c.req.path.startsWith("/api/images/") ||
-                    c.req.path.startsWith("/api/image-admin/") ||
-                    c.req.path.startsWith("/api/library/") ||
-                    c.req.path === "/api/admin/prompts" ||
-                    c.req.path === "/api/admin/demo-template"
-                  ? 65536
-                  : 16384,
+        : /^\/api\/presentations\/[^/]+(?:\/copy)?$/.test(c.req.path)
+          ? 6 * 1024 * 1024
+          : c.req.path === "/api/images/tasks"
+            ? 256 * 1024
+            : c.req.path.startsWith("/api/model-admin/") ||
+                c.req.path.startsWith("/api/agent/") ||
+                /^\/api\/projects\/[^/]+\/(canvas|draft)/.test(c.req.path)
+              ? 1024 * 1024
+              : svgRevisionPath.test(c.req.path)
+                ? SVG_REVISION_MAX_BYTES
+                : c.req.path === "/api/images/uploads"
+                  ? 20 * 1024 * 1024
+                  : c.req.path.startsWith("/api/images/") ||
+                      c.req.path.startsWith("/api/image-admin/") ||
+                      c.req.path.startsWith("/api/library/") ||
+                      c.req.path === "/api/admin/prompts" ||
+                      c.req.path === "/api/admin/demo-template"
+                    ? 65536
+                    : 16384,
       onError: (c) =>
         c.json(
           { error: { code: "BODY_TOO_LARGE", requestId: c.get("requestId") } },
@@ -331,6 +335,7 @@ export function createApp(
   if (library && creation) libraryRoutes(app, library, creation);
   if (agent) agentRoutes(app, agent);
   if (canvas) canvasRoutes(app, canvas);
+  if (presentations) presentationRoutes(app, presentations);
   if (canvas && externalAgent)
     externalAgentRoutes(
       app,

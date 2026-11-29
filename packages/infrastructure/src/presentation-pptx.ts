@@ -1,0 +1,89 @@
+import PptxGenJS from "pptxgenjs";
+import {
+  presentationDocument,
+  type PresentationDocument,
+} from "@tuyile/contracts";
+import { layoutPresentationSlide, presentationSize } from "@tuyile/contracts";
+
+type Image = {
+  bytes: Uint8Array;
+  mime: "image/png" | "image/jpeg";
+  width: number;
+  height: number;
+};
+
+export async function exportPresentationPptx(
+  title: string,
+  input: PresentationDocument,
+  readAuthorizedImage: (assetId: string) => Promise<Image>,
+) {
+  const document = presentationDocument.parse(input);
+  if (!document.slides.length) throw new Error("PRESENTATION_EMPTY");
+  const presentation = new PptxGenJS();
+  presentation.defineLayout({ name: "Tuyile 16:9", ...presentationSize });
+  presentation.layout = "Tuyile 16:9";
+  presentation.title = title;
+  const assets = new Map(
+    document.materials.flatMap((material) =>
+      material.kind === "image" ? [[material.id, material.assetId]] : [],
+    ),
+  );
+  const images = new Map<string, Image>();
+  let imageBytes = 0;
+  for (const [index, page] of document.slides.entries()) {
+    const slide = presentation.addSlide();
+    const layout = layoutPresentationSlide(page, index + 1);
+    slide.background = { color: layout.background };
+    for (const element of layout.elements) {
+      if (element.kind === "text") {
+        slide.addText(element.text, {
+          ...element.box,
+          fontSize: element.fontSize,
+          color: element.color,
+          bold: element.bold,
+          margin: 0,
+          valign: "top",
+          fit: "shrink",
+        });
+        continue;
+      }
+      const assetId = assets.get(element.sourceId);
+      if (!assetId) throw new Error("PRESENTATION_IMAGE_UNAVAILABLE");
+      let image = images.get(assetId);
+      if (!image) {
+        image = await readAuthorizedImage(assetId);
+        images.set(assetId, image);
+      }
+      imageBytes += image.bytes.length;
+      if (imageBytes > 50 * 1024 * 1024)
+        throw new Error("PRESENTATION_EXPORT_LIMIT");
+      if (
+        !image.bytes.length ||
+        image.width <= 0 ||
+        image.height <= 0 ||
+        !Number.isFinite(image.width) ||
+        !Number.isFinite(image.height)
+      )
+        throw new Error("PRESENTATION_IMAGE_UNAVAILABLE");
+      const data = `${image.mime};base64,${Buffer.from(image.bytes).toString("base64")}`;
+      const { x, y, w, h } = element.box;
+      const scale = Math.min(w / image.width, h / image.height);
+      const width = image.width * scale;
+      const height = image.height * scale;
+      slide.addImage({
+        data,
+        x: x + (w - width) / 2,
+        y: y + (h - height) / 2,
+        w: width,
+        h: height,
+      });
+    }
+    if (page.notes) slide.addNotes(page.notes);
+  }
+  return new Uint8Array(
+    (await presentation.write({
+      outputType: "arraybuffer",
+      compression: true,
+    })) as ArrayBuffer,
+  );
+}

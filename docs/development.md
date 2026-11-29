@@ -116,6 +116,8 @@ corepack pnpm test:recovery
 
 数据库测试必须串行，共用`.codex-temp/database-tests.lock`。reset/seed仅允许loopback55440的`tuyile_test`，不得指向开发或Docker验收库。强制中断留下锁时先确认没有存活测试进程，再处理锁；不能靠删锁绕过并发守卫。
 
+演示文稿专项集成命令为 `corepack pnpm test:integration -- tests/integration/presentations.test.ts tests/integration/agent.test.ts`。浏览器专项用 `corepack pnpm test:e2e -- tests/e2e/presentations.spec.ts`。编译版用 `corepack pnpm test:e2e -- --config playwright.built.config.ts tests/e2e/presentations.spec.ts`，先构建再运行。浏览器用例使用假模型和合成截图，检查落地 PPTX 的原生图文对象；PowerPoint 客户端打开与编辑单独验收。
+
 专项浏览器测试通过统一入口运行，例如 `corepack pnpm test:e2e -- tests/e2e/text-canvas.spec.ts --grep "text palette"`，同样执行专用数据库准备与串行锁保护。不能绕过该入口直接并发运行会改写测试库的 Playwright。文案测试分为侧栏、配色/操作条边界、直接创作、Agent 四个独立项目场景；触控板模拟单独运行 `corepack pnpm test:e2e -- tests/e2e/canvas-gestures.spec.ts`。
 
 图片修改专项为 `corepack pnpm test:e2e -- tests/e2e/image-edit.spec.ts`。编译版弹窗、标注和CSP检查先完成build，再运行 `corepack pnpm test:e2e -- --config playwright.built.config.ts`（同时覆盖 SVG 生成、下载及参考转换）；入口使用loopback8794及同一专用测试库，仍须串行，不是生产部署或真实模型验收。

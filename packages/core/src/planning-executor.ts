@@ -1,4 +1,9 @@
-import { agentPlan } from "@tuyile/contracts";
+import {
+  agentPlan,
+  draftMatchesPresentationSources,
+  presentationDraft,
+  presentationPlanningContext,
+} from "@tuyile/contracts";
 import {
   AgentService,
   type PlanningMessages,
@@ -17,6 +22,13 @@ export class PlanningExecutor {
       characters = 0;
     let messages: PlanningMessages[] = [...work.messages];
     try {
+      const context = work.presentation
+        ? presentationPlanningContext.parse(
+            JSON.parse(
+              work.messages.find((message) => message.role === "user")!.content,
+            ),
+          )
+        : undefined;
       const images = await this.service.references(work);
       while (true) {
         if (signal.aborted) throw new Error("PLANNING_INTERRUPTED");
@@ -63,15 +75,27 @@ export class PlanningExecutor {
           "received",
           reply,
         );
-        let parsed;
+        let decoded: unknown;
         try {
-          parsed = agentPlan.safeParse(JSON.parse(reply.text));
+          decoded = JSON.parse(reply.text);
         } catch {
-          parsed = undefined;
+          decoded = undefined;
         }
-        if (parsed?.success) {
-          await this.service.finish(work, parsed.data);
-          return;
+        if (context) {
+          const draft = presentationDraft.safeParse(decoded);
+          if (
+            draft.success &&
+            draftMatchesPresentationSources(draft.data, context)
+          ) {
+            await this.service.finishPresentation(work, draft.data);
+            return;
+          }
+        } else {
+          const parsed = agentPlan.safeParse(decoded);
+          if (parsed.success) {
+            await this.service.finish(work, parsed.data);
+            return;
+          }
         }
         if (repaired) throw new Error("PLANNING_FORMAT_INVALID");
         repaired = true;
@@ -80,8 +104,9 @@ export class PlanningExecutor {
           { role: "assistant", content: reply.text.slice(0, 8000) },
           {
             role: "user",
-            content:
-              "上次结果不符合指定 JSON 结构。只修复格式和字段，保留需求，不增加图片上限或执行权限。",
+            content: context
+              ? "上次结果违反版式、有效素材引用或页数约束。按原始要求修正 JSON，只返回方案。"
+              : "上次结果不符合指定 JSON 结构。只修复格式和字段，保留需求，不增加图片上限或执行权限。",
           },
         ];
       }

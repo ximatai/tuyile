@@ -17,6 +17,7 @@ import {
   PgCreationStore,
   PgCanvasStore,
   PgExternalAgentTokens,
+  PgPresentations,
   PgLibraryStore,
   PgAdministrationStore,
 } from "@tuyile/infrastructure";
@@ -69,6 +70,12 @@ const app = createApp(
   ),
   new DemoService(new PgDemoStore(pool), files),
   new PgExternalAgentTokens(pool, imageConfig.masterKey),
+  new PgPresentations(
+    pool,
+    imageConfig.masterKey,
+    imageConfig.fakeAllowed,
+    files,
+  ),
 );
 // Public app shell contains no private data. API routes always run first.
 app.get("/assets/*", serveStatic({ root: "./apps/web/dist" }));

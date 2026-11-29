@@ -23,6 +23,8 @@ import {
   type PlanningUsage,
   type Principal,
   type PlanRevisionInput,
+  presentationDraft,
+  type PresentationDraft,
 } from "@tuyile/contracts";
 import { AppError } from "./index.js";
 import type { CreationStore } from "./creation-ports.js";
@@ -100,6 +102,7 @@ export interface AgentRepository {
     work: PlanningWork,
     document?: AgentPlan,
     error?: string,
+    draft?: PresentationDraft,
   ): Promise<void>;
   existing(p: Principal, input: PlanningRequest): Promise<PlanningJob | null>;
   budget(p: Principal): Promise<PlanningBudget>;
@@ -387,6 +390,12 @@ export class AgentService {
       r.agent.finish(work, parsed, error),
     );
   }
+  finishPresentation(work: PlanningWork, draft: PresentationDraft) {
+    const parsed = presentationDraft.parse(draft);
+    return this.store.write({ owners: [work.userId] }, (r) =>
+      r.agent.finish(work, undefined, undefined, parsed),
+    );
+  }
   request(p: Principal, input: PlanningRequest) {
     const parsed = planningRequest.parse(input);
     if (
@@ -525,6 +534,7 @@ export interface PlanningWork {
   skillId: string | null;
   messages: PlanningMessages[];
   deadline: Date;
+  presentation?: boolean;
 }
 export interface PlanningDispatch {
   attemptId: string;

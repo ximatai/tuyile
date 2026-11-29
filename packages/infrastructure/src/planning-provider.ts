@@ -85,10 +85,46 @@ export class CompatiblePlanningProvider implements PlanningProvider {
       if (!this.fakeAllowed)
         throw new PlanningCallError("rejected", "FAKE_PROVIDER_DISABLED");
       let steps: unknown[] = [];
+      let presentation: unknown;
       try {
         const input = JSON.parse(
           messages.find((m) => m.role === "user")?.content ?? "{}",
         );
+        if (input.kind === "presentation") {
+          const image = input.materials.find(
+            (item: { kind: string }) => item.kind === "image",
+          );
+          const text = input.materials.find(
+            (item: { kind: string }) => item.kind === "text",
+          );
+          const content = {
+            title: input.target?.title ?? "主要内容",
+            layout: image ? "image-right" : "text",
+            body: [
+              String(
+                input.target
+                  ? input.instruction
+                  : (text?.text ?? input.instruction),
+              ).slice(0, 180),
+            ],
+            notes: "介绍资料中的重点。",
+            sourceIds: [image?.id, text?.id].filter(Boolean),
+            imageSourceId: image?.id,
+          };
+          presentation = {
+            slides: input.target
+              ? [content]
+              : [
+                  {
+                    title: input.name,
+                    layout: "cover",
+                    body: [],
+                    sourceIds: [],
+                  },
+                  content,
+                ],
+          };
+        }
         if (input.prompt && input.model)
           steps = [
             {
@@ -130,7 +166,9 @@ export class CompatiblePlanningProvider implements PlanningProvider {
         ),
       );
       return {
-        text: JSON.stringify({ message: "合成规划服务已响应", steps }),
+        text: JSON.stringify(
+          presentation ?? { message: "合成规划服务已响应", steps },
+        ),
         inputTokens: 1,
         outputTokens: 1,
       };

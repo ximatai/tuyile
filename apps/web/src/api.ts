@@ -28,6 +28,12 @@ const messages: Record<string, string> = {
     "引用文案已删除或内容为空，请补充内容或移除引用。",
   PROMPT_TOO_LONG:
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
+  PRESENTATION_CONFLICT: "文稿已在其他操作中更新，当前修改仍保留。",
+  PRESENTATION_EMPTY: "文稿还没有可导出的页面。",
+  PRESENTATION_EXPORT_LIMIT: "演示文稿图片超过导出容量，请减少图片后再试。",
+  PRESENTATION_EXPORT_FAILED: "PPTX 导出失败，请检查图片可用性后重试。",
+  PRESENTATION_DRAFT_UNAVAILABLE: "这次 Agent 任务尚未生成可采用的页面。",
+  PRESENTATION_DRAFT_INVALID: "方案中的页面或素材引用无效，请检查后重新规划。",
   PROJECT_BUSY: "项目仍有活动或待核验任务，请等待处理完成后再删除。",
   EXPORT_LIMIT: "每批最多导出 5 张、合计 50 MiB，请分批导出。",
   PLANNING_IMAGES_UNSUPPORTED:

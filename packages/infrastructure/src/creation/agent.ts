@@ -18,6 +18,7 @@ import {
   type PlanningJob,
   type AgentPlanVersion,
   type PlanRevisionInput,
+  type PresentationDraft,
 } from "@tuyile/contracts";
 import { PgCreationContext, asset } from "./context.js";
 const hash = (v: unknown) =>
@@ -223,6 +224,7 @@ export class PgAgentRepository
         skillId: row.skill_id,
         messages: row.messages,
         deadline: row.deadline,
+        presentation: !!row.presentation_id,
       };
       if (
         !row.enabled ||
@@ -345,7 +347,12 @@ export class PgAgentRepository
       [row.job_id, refund],
     );
   }
-  async finish(work: PlanningWork, document?: AgentPlan, error?: string) {
+  async finish(
+    work: PlanningWork,
+    document?: AgentPlan,
+    error?: string,
+    draft?: PresentationDraft,
+  ) {
     const row = (
       await this.c.query(
         "SELECT * FROM planning_jobs WHERE id=$1 AND state IN ('queued','running') FOR UPDATE",
@@ -355,7 +362,7 @@ export class PgAgentRepository
     if (!row) return;
     const authorized = await this.ready(work);
     const result =
-      authorized && document
+      authorized && document && !row.presentation_id
         ? {
             ...document,
             steps: document.steps.map((step) => ({
@@ -368,18 +375,22 @@ export class PgAgentRepository
             })),
           }
         : undefined;
+    const presentationResult =
+      authorized && row.presentation_id ? draft : undefined;
+    const succeeded = result || presentationResult;
     if (!row.charged)
       await this.c.query(
         "UPDATE planning_days SET held=held-1 WHERE user_id=$1 AND day=$2",
         [row.user_id, row.day],
       );
     await this.c.query(
-      "UPDATE planning_jobs SET state=$2,error_code=$3,finished_at=$4 WHERE id=$1",
+      "UPDATE planning_jobs SET state=$2,error_code=$3,finished_at=$4,presentation_draft=$5 WHERE id=$1",
       [
         work.id,
-        result ? "succeeded" : row.cancel_requested ? "cancelled" : "failed",
-        result ? null : (error ?? "PLANNING_STOPPED"),
+        succeeded ? "succeeded" : row.cancel_requested ? "cancelled" : "failed",
+        succeeded ? null : (error ?? "PLANNING_STOPPED"),
         this.now(),
+        presentationResult ?? null,
       ],
     );
     if (result) {
@@ -613,7 +624,7 @@ export class PgAgentRepository
     await this.auth(this.c, p);
     const owner = (
       await this.c.query(
-        "SELECT * FROM planning_jobs WHERE workspace_id=$1 AND id=$2 AND NOT archived FOR UPDATE",
+        "SELECT * FROM planning_jobs WHERE workspace_id=$1 AND id=$2 AND project_id IS NOT NULL AND NOT archived FOR UPDATE",
         [p.workspaceId, job],
       )
     ).rows[0];

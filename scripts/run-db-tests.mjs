@@ -34,12 +34,13 @@ async function run(args) {
     process.off("SIGTERM", interrupt);
   }
 }
+const suiteArgs = process.argv.slice(process.argv[3] === "--" ? 4 : 3);
 try {
   if (process.argv[2] === "integration")
     process.exitCode = await run([
       "node_modules/vitest/vitest.mjs",
       "run",
-      "tests/integration",
+      ...(suiteArgs.length ? suiteArgs : ["tests/integration"]),
       "--maxWorkers=1",
     ]);
   else if (process.argv[2] === "recovery")
@@ -55,13 +56,7 @@ try {
         ? await run(
             process.argv[2] === "runtime"
               ? ["scripts/runtime-smoke.mjs"]
-              : [
-                  "node_modules/@playwright/test/cli.js",
-                  "test",
-                  ...(process.argv[3] === "--"
-                    ? process.argv.slice(4)
-                    : process.argv.slice(3)),
-                ],
+              : ["node_modules/@playwright/test/cli.js", "test", ...suiteArgs],
           )
         : prepared;
   } else throw new Error("UNKNOWN_DATABASE_TEST_SUITE");

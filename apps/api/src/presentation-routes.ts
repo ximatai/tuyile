@@ -1,0 +1,102 @@
+import type { Hono } from "hono";
+import {
+  createProjectInput,
+  id,
+  pageOffset,
+  presentationAgentInput,
+  presentationDocument,
+  savePresentationInput,
+} from "@tuyile/contracts";
+import type { PgPresentations } from "@tuyile/infrastructure";
+import type { ApiEnv } from "./app.js";
+
+export function presentationRoutes(
+  app: Hono<ApiEnv>,
+  service: PgPresentations,
+) {
+  app.get("/api/presentations", async (c) =>
+    c.json(
+      await service.list(
+        c.get("session").user,
+        pageOffset.parse(c.req.query("offset")),
+      ),
+    ),
+  );
+  app.post("/api/presentations", async (c) => {
+    const { name } = createProjectInput.parse(await c.req.json());
+    return c.json(await service.create(c.get("session").user, name), 201);
+  });
+  app.get("/api/presentations/:id", async (c) =>
+    c.json(
+      await service.load(c.get("session").user, id.parse(c.req.param("id"))),
+    ),
+  );
+  app.post("/api/presentations/:id", async (c) => {
+    const { document, revision } = savePresentationInput.parse(
+      await c.req.json(),
+    );
+    return c.json(
+      await service.save(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        revision,
+        document,
+      ),
+    );
+  });
+  app.post("/api/presentations/:id/copy", async (c) =>
+    c.json(
+      await service.copy(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        presentationDocument.parse(await c.req.json()),
+      ),
+      201,
+    ),
+  );
+  app.get("/api/presentations/:id/jobs", async (c) =>
+    c.json({
+      jobs: await service.jobs(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+      ),
+    }),
+  );
+  app.post("/api/presentations/:id/jobs", async (c) =>
+    c.json(
+      await service.submit(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        presentationAgentInput.parse(await c.req.json()),
+      ),
+      202,
+    ),
+  );
+  app.post("/api/presentations/:id/jobs/:jobId/apply", async (c) =>
+    c.json(
+      await service.apply(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        id.parse(c.req.param("jobId")),
+      ),
+    ),
+  );
+  app.get("/api/presentations/:id/pptx", async (c) => {
+    const { name, bytes } = await service.export(
+      c.get("session").user,
+      id.parse(c.req.param("id")),
+    );
+    c.header(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    );
+    const filename = encodeURIComponent(
+      Buffer.from(name.replace(/[\\/]/g, "_"), "utf8").toString("utf8"),
+    ).replace(/['()*]/g, (s) => "%" + s.charCodeAt(0).toString(16));
+    c.header(
+      "Content-Disposition",
+      `attachment; filename="presentation.pptx"; filename*=UTF-8''${filename}.pptx`,
+    );
+    return c.body(bytes);
+  });
+}

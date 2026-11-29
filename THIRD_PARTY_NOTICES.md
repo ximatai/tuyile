@@ -37,3 +37,5 @@ SVG XML validation uses saxes 6.0.0 and xmlchars 2.2.0 (ISC); their full notices
 The Linux image includes Debian fonts-noto-cjk 1:20220127+repack1-1 (Noto CJK, SIL Open Font License 1.1) and Fontconfig for SVG text previews. Fonts are unmodified; Debian/upstream copyright and license details are retained in [licenses/noto-cjk-copyright.txt](licenses/noto-cjk-copyright.txt) and `/usr/share/doc/fonts-noto-cjk/copyright` in the image. Fontconfig and other system packages retain their installed notices under `/usr/share/doc/`. Fonts and preview rendering do not imply that external tools have identical font metrics.
 
 The Model Context Protocol TypeScript SDK uses MIT terms. See [its retained notice](licenses/modelcontextprotocol-sdk-MIT.txt).
+
+PPTX export uses [PptxGenJS 4.0.1](https://github.com/gitbrent/PptxGenJS), distributed under MIT. Its [upstream notice](licenses/pptxgenjs-MIT.txt) and the installed package and transitive dependencies’ notices are retained.

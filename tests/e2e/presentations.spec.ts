@@ -1,0 +1,144 @@
+import { test, expect } from "@playwright/test";
+import { unzipSync, strFromU8 } from "fflate";
+import { readFile } from "node:fs/promises";
+import sharp from "sharp";
+import { loginAdmin } from "./admin-session";
+import { ensureTestPlanner } from "../planner-fixture";
+
+test("compose a native PPTX from the independent presentation canvas", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAdmin(page);
+  await ensureTestPlanner(page, "presentation-planner");
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .or(page.locator("aside[aria-label='主导航']"))
+    .getByRole("link", { name: "演示文稿" })
+    .click();
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("合成工具介绍");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await expect(
+    page.getByRole("heading", { name: "合成工具介绍" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "添加文案" }).click();
+  const form = page.getByRole("dialog", { name: "添加文案" });
+  await form.getByRole("textbox", { name: "素材名称" }).fill("README");
+  await form
+    .getByRole("textbox", { name: "素材正文" })
+    .fill("在同一视图集中管理任务。");
+  await form.getByRole("button", { name: "加入画布" }).click();
+  const screenshot = await sharp({
+    create: { width: 320, height: 180, channels: 3, background: "#2e78b1" },
+  })
+    .png()
+    .toBuffer();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "产品截图.png",
+    mimeType: "image/png",
+    buffer: screenshot,
+  });
+  await expect(
+    page.getByRole("checkbox", { name: "产品截图.png" }),
+  ).toBeChecked();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("给新客户介绍这款软件");
+  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+  await page.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(page.locator(".presentation-page-node")).toHaveCount(2);
+  await page.reload();
+  await expect(page.locator(".presentation-page-node")).toHaveCount(2);
+  await page
+    .locator(".presentation-page-node")
+    .filter({ hasText: "主要内容" })
+    .first()
+    .click();
+  await page.getByRole("button", { name: "交给 Agent 改" }).click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("把任务管理页改成面向新用户");
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "把任务管理页改成面向新用户" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(page.locator(".presentation-page-node")).toHaveCount(2);
+  await page.getByRole("button", { name: "前移一页" }).click();
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出 PPTX" }).click();
+  const saved = await download;
+  const path = test.info().outputPath("software-introduction.pptx");
+  await saved.saveAs(path);
+  const files = unzipSync(await readFile(path));
+  expect(strFromU8(files["ppt/slides/slide1.xml"])).toContain(
+    "把任务管理页改成面向新用户",
+  );
+  expect(strFromU8(files["ppt/slides/slide1.xml"])).toContain("<p:pic>");
+  expect(strFromU8(files["ppt/slides/slide2.xml"])).toContain("合成工具介绍");
+});
+
+test("recovers a lost save acknowledgement and keeps conflicting edits as a copy", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAdmin(page);
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("保存验证");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await expect(page.getByRole("heading", { name: "保存验证" })).toBeVisible();
+  const endpoint = new URL(`/api${new URL(page.url()).pathname}`, page.url())
+    .href;
+  const add = async (label: string) => {
+    await page.getByRole("button", { name: "添加文案" }).click();
+    const form = page.getByRole("dialog", { name: "添加文案" });
+    await form.getByRole("textbox", { name: "素材名称" }).fill(label);
+    await form.getByRole("textbox", { name: "素材正文" }).fill(label);
+    await form.getByRole("button", { name: "加入画布" }).click();
+  };
+  await add("已有文案");
+  let dropOnce = true;
+  await page.route(endpoint, async (route) => {
+    if (route.request().method() !== "POST" || !dropOnce)
+      return route.continue();
+    dropOnce = false;
+    await route.fetch();
+    await route.abort("failed");
+  });
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(
+    page.getByText("无法连接服务，请检查网络后重试。"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+  await add("本地改稿");
+
+  const session = await (await page.request.get("/api/auth/me")).json();
+  const current = await (await page.request.get(endpoint)).json();
+  const remote = await page.request.post(endpoint, {
+    headers: {
+      Origin: new URL(page.url()).origin,
+      "X-CSRF-Token": session.csrfToken,
+    },
+    data: {
+      revision: current.revision,
+      document: { ...current.document, materials: [] },
+    },
+  });
+  expect(remote.ok()).toBe(true);
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("button", { name: "将本地修改另存为副本" }).click();
+  await expect(
+    page.getByRole("heading", { name: "保存验证 副本" }),
+  ).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "本地改稿" })).toBeChecked();
+  const original = await (await page.request.get(endpoint)).json();
+  expect(original.document.materials).toEqual([]);
+});

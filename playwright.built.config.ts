@@ -8,6 +8,7 @@ export default defineConfig({
     "**/image-edit.spec.ts",
     "**/svg.spec.ts",
     "**/external-agent.spec.ts",
+    "**/presentations.spec.ts",
   ],
   use: { ...base.use, baseURL: origin },
   webServer: [
