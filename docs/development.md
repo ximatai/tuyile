@@ -61,7 +61,7 @@ unset ADMIN_USERNAME ADMIN_PASSWORD
 
 ## 数据库与配置
 
-PostgreSQL初始化分别建立migrator和runtime角色：前者拥有tuyile schema，后者只有schema usage和业务表DML，不能改schema或迁移记录。迁移显式执行并校验checksum；API/Worker只检查schema兼容性和运行身份，发现缺失、不兼容或过度授权即拒绝启动。当前迁移1—39，实际版本以[migrations](../migrations)和启动校验为准。
+PostgreSQL初始化分别建立migrator和runtime角色：前者拥有tuyile schema，后者只有schema usage和业务表DML，不能改schema或迁移记录。迁移显式执行并校验checksum；API/Worker只检查schema兼容性和运行身份，发现缺失、不兼容或过度授权即拒绝启动。当前迁移1—42，实际版本以[migrations](../migrations)和启动校验为准。
 
 模型服务通过命名连接管理Base URL和加密Key，从GET /models取得候选，也可手动登记；对话/图片分别发布开放池并指定默认项。目录刷新不自动改动开放范围，能力由管理员声明，已接受任务绑定不可变版本。普通用户只收到允许模型与能力，不收到地址或Key；个人策略按池条目ID与全局开放池取交集。
 
@@ -126,7 +126,7 @@ corepack pnpm test:recovery
 
 e2e自行启动/关闭测试服务，凭据随机，截图和trace被忽略。非认证场景通过共享登录辅助函数复用有效管理员Cookie，每次用auth/me验证会话，失效后重新走真实登录；测试库准备时删除旧Cookie缓存，缓存只写入权限0600的忽略文件。初始密码、普通用户登录、退出和撤销仍走真实认证流程；不能放宽应用限流来适配反复登录的测试。界面验收以1440/1920桌面为主。浏览器几何检查应等真实布局动画结束，不以固定sleep或过渡中的跨帧测量冒充稳定布局。
 
-恢复演练需要Docker Desktop、OpenSSL及Chromium，会暂时停止再恢复原专用测试PG，只清理本次随机新卷，不改开发库。详细失败与中断清理见[运行手册](operations.md)。
+恢复演练需要Docker Desktop、OpenSSL及Chromium。自建隔离的 Compose 测试项目可用 `TUYILE_RECOVERY_SOURCE_PROJECT` 指定符合 `tuyile-…-test` 命名的来源。演练会暂时停止再恢复原专用测试PG，只清理本次随机新卷，不改开发库。详细失败与中断清理见[运行手册](operations.md)。
 
 ## Docker与生产浏览器验证
 

@@ -4,12 +4,13 @@ import { isDeepStrictEqual } from "node:util";
 import {
   presentationDocument,
   presentationRenderInput,
-  retainSlideImage,
+  composePresentationRevision,
   type PresentationAgentInput,
   type ImageTask,
   type PresentationDocument,
   type PresentationJob,
   type PresentationSnapshot,
+  type PresentationVersionSummary,
   type Principal,
 } from "@tuyile/contracts";
 import {
@@ -40,7 +41,7 @@ type JobRow = {
   charged: boolean;
   error_code: string | null;
   input_hash: string;
-  input: PresentationAgentInput;
+  input: PresentationAgentInput & { scope?: string[] };
   presentation_draft: PresentationJob["draft"];
   presentation_applied_revision: number | null;
 };
@@ -66,6 +67,7 @@ const jobDto = (row: JobRow): PresentationJob => ({
   draft: row.presentation_draft,
   appliedRevision: row.presentation_applied_revision,
   preserveVisual: row.input.preserveVisual,
+  scope: row.input.scope,
 });
 
 const systemMessage = `你是图一乐演示文稿 Agent。根据用户的汇报要求及可信度可核对的材料，组织完整的讲述顺序、逐页标题、正文与讲者备注。
@@ -75,7 +77,9 @@ notes 与 imageSourceId 可省略。标题最多100字，正文最多6项，每�
 sourceIds 只允许引用当前材料提供的 id。只有 cover 和 image-right 可以包含 imageSourceId，它必须出现在 sourceIds 中并属于图片素材；image-right 必须有图。
 整体最多30页。存在 target 时只产出该页的新内容，不处理其他页面。
 图片的 role 表示用途。cover-reference 只参考封面构图或风格，page-reference 只参考内页风格，header 和 footer 由页面系统复用于内页；选择实际配图时优先 content。
-可在整份方案顶层给出 style（engineering、warm、forest 之一）。需要额外视觉素材时在该页写 visualPrompt，描述主体和无文字构图，并保留文字区；不要引用未上传的图片 ID。`;
+可在无范围限制的整份方案顶层给出 style（engineering、warm、forest 之一）。
+如果输入包含 scope，只替换该范围，结果按顺序填入被选页面位置。多出的页放在最后一个所选位置之后，少出的页按范围移除。已有页面能复用时在页面结果写 originId，必须来自 allowedOrigins，且不能重复。最多输出 maxSlides 页。
+数据材料的 rows 第一行为列名。用图表时设 layout 为 chart-right，并写 chart: {type:"bar"或"line",sourceId:"数据素材ID",labelColumn:0,valueColumns:[1]}。列索引从 0 开始，图表值由数据素材读取。不要写出素材里没有的数值。需要额外视觉素材时在该页写 visualPrompt，描述主体和无文字构图，并保留文字区；不要引用未上传的图片 ID。`;
 
 class PresentationRepository extends PgCreationContext {
   async list(p: Principal, offset: number) {
@@ -95,7 +99,9 @@ class PresentationRepository extends PgCreationContext {
       "INSERT INTO presentations(workspace_id,name) VALUES($1,$2) RETURNING *",
       [p.workspaceId, name],
     );
-    return snapshot(rows[0]);
+    const created = snapshot(rows[0]);
+    await this.recordVersion(p.workspaceId, created, []);
+    return created;
   }
   async read(p: Principal, id: string, lock = false) {
     await this.auth(this.c, p, false, lock);
@@ -146,7 +152,66 @@ class PresentationRepository extends PgCreationContext {
       "UPDATE presentations SET revision=revision+1,document=$2,updated_at=now() WHERE id=$1 RETURNING *",
       [id, document],
     );
-    return snapshot(rows[0]);
+    const saved = snapshot(rows[0]);
+    await this.recordVersion(p.workspaceId, saved, assetIds);
+    return saved;
+  }
+  private async recordVersion(
+    workspaceId: string,
+    snapshot: PresentationSnapshot,
+    assetIds: string[],
+  ) {
+    await this.c.query(
+      "INSERT INTO presentation_versions(workspace_id,presentation_id,revision,document) VALUES($1,$2,$3,$4)",
+      [workspaceId, snapshot.id, snapshot.revision, snapshot.document],
+    );
+    await this.c.query(
+      "INSERT INTO presentation_version_references(workspace_id,presentation_id,revision,asset_id) SELECT $1,$2,$3,unnest($4::uuid[])",
+      [workspaceId, snapshot.id, snapshot.revision, assetIds],
+    );
+    await this.c.query(
+      "DELETE FROM presentation_versions WHERE presentation_id=$1 AND revision<$2",
+      [snapshot.id, Math.max(0, snapshot.revision - 19)],
+    );
+  }
+  async versions(
+    p: Principal,
+    id: string,
+  ): Promise<PresentationVersionSummary[]> {
+    await this.read(p, id);
+    const { rows } = await this.c.query<{ revision: number; created_at: Date }>(
+      "SELECT revision,created_at FROM presentation_versions WHERE workspace_id=$1 AND presentation_id=$2 ORDER BY revision DESC",
+      [p.workspaceId, id],
+    );
+    return rows.map((row) => ({
+      revision: row.revision,
+      createdAt: row.created_at.toISOString(),
+    }));
+  }
+  async version(p: Principal, id: string, revision: number) {
+    await this.read(p, id);
+    const row = (
+      await this.c.query<{ document: unknown }>(
+        "SELECT document FROM presentation_versions WHERE workspace_id=$1 AND presentation_id=$2 AND revision=$3",
+        [p.workspaceId, id, revision],
+      )
+    ).rows[0];
+    if (!row) throw new AppError("NOT_FOUND", 404);
+    return presentationDocument.parse(row.document);
+  }
+  async restore(p: Principal, id: string, revision: number, expected: number) {
+    await this.read(p, id, true);
+    const prior = await this.version(p, id, revision);
+    return this.save(p, id, expected, prior);
+  }
+  async removeVersion(p: Principal, id: string, revision: number) {
+    const current = await this.read(p, id, true);
+    if (current.revision === revision)
+      throw new AppError("PRESENTATION_VERSION_CURRENT", 409);
+    await this.c.query(
+      "DELETE FROM presentation_versions WHERE workspace_id=$1 AND presentation_id=$2 AND revision=$3",
+      [p.workspaceId, id, revision],
+    );
   }
   async submit(p: Principal, id: string, input: PresentationAgentInput) {
     const current = await this.read(p, id, true);
@@ -170,6 +235,26 @@ class PresentationRepository extends PgCreationContext {
       ? current.document.slides.find((slide) => slide.id === input.slideId)
       : undefined;
     if (input.slideId && !target) throw new AppError("NOT_FOUND", 404);
+    if (input.slideIds && input.slideId)
+      throw new AppError("INVALID_INPUT", 400);
+    const selectedPages =
+      input.slideIds ?? (input.slideId ? [input.slideId] : undefined);
+    const requested = selectedPages ? new Set(selectedPages) : undefined;
+    const currentPages = current.document.slides;
+    const scoped = !!requested || currentPages.some((slide) => slide.locked);
+    const selectedSlides = currentPages.filter(
+      (slide) => requested?.has(slide.id) ?? !slide.locked,
+    );
+    if (requested && selectedSlides.length !== requested.size)
+      throw new AppError("NOT_FOUND", 404);
+    if (
+      scoped &&
+      (!selectedSlides.length || selectedSlides.some((slide) => slide.locked))
+    )
+      throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+    const scope = scoped ? selectedSlides.map((slide) => slide.id) : undefined;
+    const maxSlides = scope ? 30 - currentPages.length + scope.length : 30;
+
     const selected = new Set(input.materialIds);
     const materials = current.document.materials.filter((item) =>
       selected.has(item.id),
@@ -213,10 +298,11 @@ class PresentationRepository extends PgCreationContext {
             style: current.document.style,
             materials: current.document.materials.filter(
               (item) =>
-                item.kind === "image" &&
-                (target.imageSourceId === item.id ||
-                  (!["cover"].includes(target.layout) &&
-                    (item.role === "header" || item.role === "footer"))),
+                (item.kind === "data" && target.chart?.sourceId === item.id) ||
+                (item.kind === "image" &&
+                  (target.imageSourceId === item.id ||
+                    (!["cover"].includes(target.layout) &&
+                      (item.role === "header" || item.role === "footer")))),
             ),
           })
         : undefined;
@@ -239,6 +325,16 @@ class PresentationRepository extends PgCreationContext {
           name: current.name,
           instruction: input.instruction,
           target,
+          allowedOrigins: scope ?? currentPages.map((slide) => slide.id),
+          maxSlides,
+          ...(scope && { scope, selectedSlides, fallbackOrigins: true }),
+          ...(input.preserveVisual !== false && {
+            retainedImages: selectedSlides.flatMap((slide) =>
+              slide.imageSourceId
+                ? [{ slideId: slide.id, imageId: slide.imageSourceId }]
+                : [],
+            ),
+          }),
           ...(target?.imageSourceId &&
             input.preserveVisual !== false && {
               retainedImageId: target.imageSourceId,
@@ -251,17 +347,23 @@ class PresentationRepository extends PgCreationContext {
             reviewGoal:
               "检查当前页渲染是否可读，以及文字和图片的位置。依据用户的修改指令返回修订页。",
           }),
-          outline: current.document.slides.map(({ title }) => title),
+          outline: current.document.slides.map(({ id, title, locked }) => ({
+            id,
+            title,
+            locked,
+          })),
           materials: materials.map(({ id, label, kind, ...data }) => ({
             id,
             label,
             kind,
             ...("text" in data
               ? { text: data.text }
-              : {
-                  role: data.role ?? "content",
-                  ...(input.vision && { visualAssetId: data.assetId }),
-                }),
+              : "rows" in data
+                ? { rows: data.rows }
+                : {
+                    role: data.role ?? "content",
+                    ...(input.vision && { visualAssetId: data.assetId }),
+                  }),
           })),
         }),
       },
@@ -281,7 +383,11 @@ class PresentationRepository extends PgCreationContext {
         p.executionVersion,
         input.requestKey,
         inputHash,
-        { ...input, ...(review && { review, visualAssets }) },
+        {
+          ...input,
+          ...(scope && { scope }),
+          ...(review && { review, visualAssets }),
+        },
         JSON.stringify(messages),
         provider.id,
         budget.day,
@@ -331,34 +437,32 @@ class PresentationRepository extends PgCreationContext {
       )
     )
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
-    const targetId = job.input.slideId;
-    const target = targetId
-      ? current.document.slides.find((slide) => slide.id === targetId)
-      : undefined;
-    if (targetId && (!target || job.presentation_draft.slides.length !== 1))
+    const scope =
+      job.input.scope ?? (job.input.slideId ? [job.input.slideId] : undefined);
+    const editable = scope
+      ? current.document.slides.filter((slide) => scope.includes(slide.id))
+      : current.document.slides;
+    if (
+      editable.some((slide) => slide.locked) ||
+      (scope && editable.length !== scope.length)
+    )
+      throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+    const ids = new Set(editable.map((slide) => slide.id));
+    if (
+      job.presentation_draft.slides.some(
+        (slide) => slide.originId && !ids.has(slide.originId),
+      )
+    )
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
-    const slides = target
-      ? current.document.slides.map((slide) => {
-          if (slide.id !== target.id) return slide;
-          const proposal = job.presentation_draft!.slides[0];
-          const preserve = job.input.preserveVisual !== false;
-          const next = { ...proposal, id: slide.id, x: slide.x, y: slide.y };
-          return preserve ? retainSlideImage(next, slide) : next;
-        })
-      : job.presentation_draft.slides.map((slide, index) => ({
-          ...slide,
-          id: randomUUID(),
-          x: 400 + (index % 4) * 320,
-          y: Math.floor(index / 4) * 240,
-        }));
-    const document = presentationDocument.safeParse({
-      ...current.document,
-      ...(!targetId &&
-        job.presentation_draft.style && {
-          style: job.presentation_draft.style,
-        }),
-      slides,
-    });
+    const document = presentationDocument.safeParse(
+      composePresentationRevision(
+        current.document,
+        job.presentation_draft,
+        scope,
+        job.input.preserveVisual !== false,
+        () => randomUUID(),
+      ),
+    );
     if (!document.success)
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     const result = await this.save(p, id, current.revision, document.data);
@@ -428,6 +532,8 @@ class PresentationRepository extends PgCreationContext {
       (item) => item.id === task.presentation_slide_id,
     );
     if (!slide) throw new AppError("NOT_FOUND", 404);
+    if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+    if (slide.chart) throw new AppError("PRESENTATION_CHART_VISUAL", 409);
     const oldImage = slide.imageSourceId;
     const existing = current.document.materials.find(
       (item) =>
@@ -476,8 +582,10 @@ class PresentationRepository extends PgCreationContext {
     );
     return saved;
   }
-  async exportInputs(p: Principal, id: string) {
+  async exportInputs(p: Principal, id: string, revision?: number) {
     const current = await this.read(p, id);
+    if (revision !== undefined && current.revision !== revision)
+      throw new AppError("PRESENTATION_CONFLICT", 409);
     const { rows } = await this.c.query<AssetRow>(
       "SELECT a.* FROM presentation_references r JOIN image_assets a ON a.workspace_id=r.workspace_id AND a.id=r.asset_id WHERE r.workspace_id=$1 AND r.presentation_id=$2 AND a.state='ready'",
       [p.workspaceId, id],
@@ -549,6 +657,24 @@ export class PgPresentations {
   apply(p: Principal, id: string, jobId: string) {
     return this.tx.write((c) => this.repo(c).apply(p, id, jobId), [p.id]);
   }
+  versions(p: Principal, id: string) {
+    return this.tx.read((c) => this.repo(c).versions(p, id));
+  }
+  version(p: Principal, id: string, revision: number) {
+    return this.tx.read((c) => this.repo(c).version(p, id, revision));
+  }
+  restore(p: Principal, id: string, revision: number, expected: number) {
+    return this.tx.write(
+      (c) => this.repo(c).restore(p, id, revision, expected),
+      [p.id],
+    );
+  }
+  removeVersion(p: Principal, id: string, revision: number) {
+    return this.tx.write(
+      (c) => this.repo(c).removeVersion(p, id, revision),
+      [p.id],
+    );
+  }
   visualJobs(p: Principal, id: string) {
     return this.tx.read((c) => this.repo(c).visualJobs(p, id));
   }
@@ -570,9 +696,9 @@ export class PgPresentations {
       [p.id],
     );
   }
-  async export(p: Principal, id: string) {
+  async export(p: Principal, id: string, revision?: number) {
     const { current, assets } = await this.tx.read((c) =>
-      this.repo(c).exportInputs(p, id),
+      this.repo(c).exportInputs(p, id, revision),
     );
     if (!current.document.slides.length)
       throw new AppError("PRESENTATION_EMPTY", 409);

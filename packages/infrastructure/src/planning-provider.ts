@@ -98,32 +98,47 @@ export class CompatiblePlanningProvider implements PlanningProvider {
           const text = input.materials.find(
             (item: { kind: string }) => item.kind === "text",
           );
+          const data = input.materials.find(
+            (item: { kind: string }) => item.kind === "data",
+          );
+          const scope = input.selectedSlides as
+            { id: string; title: string }[] | undefined;
           const content = {
-            title: input.target?.title ?? "主要内容",
-            layout: image ? "image-right" : "text",
+            title: input.target?.title ?? (data ? "指标趋势" : "主要内容"),
+            layout: data ? "chart-right" : image ? "image-right" : "text",
+            ...(data && {
+              chart: {
+                type: "bar",
+                sourceId: data.id,
+                labelColumn: 0,
+                valueColumns: [1],
+              },
+            }),
+            ...(scope?.length && { originId: scope[0].id }),
             body: [
               String(
-                input.target
+                input.target || scope?.length
                   ? input.instruction
                   : (text?.text ?? input.instruction),
               ).slice(0, 180),
             ],
             notes: "介绍资料中的重点。",
-            sourceIds: [image?.id, text?.id].filter(Boolean),
-            imageSourceId: image?.id,
+            sourceIds: [data?.id ?? image?.id, text?.id].filter(Boolean),
+            imageSourceId: data ? undefined : image?.id,
           };
           presentation = {
-            slides: input.target
-              ? [content]
-              : [
-                  {
-                    title: input.name,
-                    layout: "cover",
-                    body: [],
-                    sourceIds: [],
-                  },
-                  content,
-                ],
+            slides:
+              input.target || scope?.length
+                ? [content]
+                : [
+                    {
+                      title: input.name,
+                      layout: "cover",
+                      body: [],
+                      sourceIds: [],
+                    },
+                    content,
+                  ],
           };
         }
         if (input.prompt && input.model)

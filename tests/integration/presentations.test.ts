@@ -102,6 +102,11 @@ it("plans independently, pins images, applies idempotently and exports editable 
   expect(await agent.usage(principal)).toMatchObject({ held: 1, used: 0 });
   const work = await agent.claim([]);
   expect(work).toMatchObject({ id: queued.id, presentation: true });
+  expect(
+    JSON.parse(
+      work!.messages.find((message) => message.role === "user")!.content,
+    ),
+  ).not.toHaveProperty("scope");
   await new PlanningExecutor(
     agent,
     new CompatiblePlanningProvider(true),
@@ -330,4 +335,176 @@ it("binds a confirmed visual generation to one page and exposes a rendered revis
     state: "succeeded",
     id: decision.id,
   });
+});
+
+it("scopes edits around locked pages, preserves source data, and restores an immutable version", async () => {
+  const { principal } = fixture;
+  const sourceId = randomUUID();
+  const chartPage = {
+    id: randomUUID(),
+    title: "年度关键指标",
+    layout: "chart-right" as const,
+    x: 400,
+    y: 0,
+    body: ["年度目标待确认"],
+    sourceIds: [sourceId],
+    chart: {
+      type: "line" as const,
+      sourceId,
+      labelColumn: 0,
+      valueColumns: [1],
+    },
+  };
+  const cover = {
+    id: randomUUID(),
+    title: "年度总结",
+    layout: "cover" as const,
+    x: 400,
+    y: 200,
+    body: [],
+    sourceIds: [],
+    locked: true,
+  };
+  const details = {
+    id: randomUUID(),
+    title: "后续行动",
+    layout: "text" as const,
+    x: 400,
+    y: 400,
+    body: ["保留输入"],
+    sourceIds: [],
+  };
+  const deck = await presentations.create(principal, "年度业务复盘");
+  const original = await presentations.save(principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [
+      {
+        id: sourceId,
+        label: "年度台账",
+        kind: "data",
+        x: 0,
+        y: 0,
+        rows: [
+          ["季度", "交付数"],
+          ["一季度", "24"],
+          ["二季度", "38"],
+          ["三季度", "42"],
+          ["四季度", "56"],
+        ],
+      },
+    ],
+    slides: [chartPage, cover, details],
+  });
+  const native = unzipSync(
+    (await presentations.export(principal, deck.id)).bytes,
+  );
+  expect(strFromU8(native["ppt/charts/chart1.xml"])).toContain("<c:v>38</c:v>");
+  expect(
+    Object.keys(native).some(
+      (file) => file.startsWith("ppt/embeddings/") && file.endsWith(".xlsx"),
+    ),
+  ).toBe(true);
+
+  await expect(
+    presentations.submit(principal, deck.id, {
+      revision: original.revision,
+      requestKey: randomUUID(),
+      slideId: cover.id,
+      materialIds: [],
+      instruction: "替换锁定封面",
+    }),
+  ).rejects.toMatchObject({ code: "PRESENTATION_SLIDE_LOCKED" });
+  const job = await presentations.submit(principal, deck.id, {
+    revision: original.revision,
+    requestKey: randomUUID(),
+    slideIds: [chartPage.id, details.id],
+    materialIds: [sourceId],
+    instruction: "合并指标和后续行动",
+  });
+  const work = await agent.claim([]);
+  await new PlanningExecutor(
+    agent,
+    new CompatiblePlanningProvider(true),
+  ).execute(work!, new AbortController().signal);
+  const revised = await presentations.apply(principal, deck.id, job.id);
+  await expect(
+    presentations.export(principal, deck.id, original.revision),
+  ).rejects.toMatchObject({ code: "PRESENTATION_CONFLICT" });
+  expect(revised.document.slides).toHaveLength(2);
+  expect(revised.document.slides[0]).toMatchObject({
+    id: chartPage.id,
+    body: ["合并指标和后续行动"],
+    chart: { sourceId },
+  });
+  expect(revised.document.slides[1]).toEqual(cover);
+  expect(
+    await presentations.version(principal, deck.id, original.revision),
+  ).toEqual(original.document);
+  const restored = await presentations.restore(
+    principal,
+    deck.id,
+    original.revision,
+    revised.revision,
+  );
+  expect(restored.revision).toBe(revised.revision + 1);
+  expect(restored.document).toEqual(original.document);
+  expect(
+    (
+      await presentations.restore(
+        principal,
+        deck.id,
+        original.revision,
+        revised.revision,
+      )
+    ).revision,
+  ).toBe(restored.revision);
+});
+
+it("keeps a locked slide between two scoped one-to-one edits in its original slot", async () => {
+  const { principal } = fixture;
+  const deck = await presentations.create(principal, "Slot protection");
+  const pages = ["First", "Locked middle", "Last"].map((title, index) => ({
+    id: randomUUID(),
+    title,
+    x: index * 400,
+    y: 0,
+    layout: "text" as const,
+    body: ["Original"],
+    sourceIds: [],
+    ...(index === 1 && { locked: true }),
+  }));
+  const saved = await presentations.save(principal, deck.id, 0, {
+    ...deck.document,
+    slides: pages,
+  });
+  const job = await presentations.submit(principal, deck.id, {
+    revision: saved.revision,
+    requestKey: randomUUID(),
+    slideIds: [pages[0].id, pages[2].id],
+    instruction: "Polish both pages",
+    materialIds: [],
+  });
+  const work = await agent.claim([]);
+  await new PlanningExecutor(agent, {
+    complete: async () => ({
+      text: JSON.stringify({
+        slides: [0, 2].map((index) => ({
+          originId: pages[index].id,
+          layout: "text",
+          title: pages[index].title,
+          body: ["Revised"],
+          sourceIds: [],
+        })),
+      }),
+      inputTokens: 2,
+      outputTokens: 2,
+    }),
+  }).execute(work!, new AbortController().signal);
+  const revised = await presentations.apply(principal, deck.id, job.id);
+  expect(revised.document.slides.map((slide) => slide.id)).toEqual(
+    pages.map((slide) => slide.id),
+  );
+  expect(revised.document.slides[1]).toEqual(pages[1]);
+  expect(revised.document.slides[0].body).toEqual(["Revised"]);
+  expect(revised.document.slides[2].body).toEqual(["Revised"]);
 });

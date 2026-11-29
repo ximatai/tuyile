@@ -133,10 +133,53 @@ export function presentationRoutes(
     );
     return c.json({ ok: true });
   });
+  const revisionParam = z.coerce.number().int().min(0).max(2147483647);
+  app.get("/api/presentations/:id/versions", async (c) =>
+    c.json({
+      versions: await service.versions(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+      ),
+    }),
+  );
+  app.get("/api/presentations/:id/versions/:revision", async (c) =>
+    c.json({
+      document: await service.version(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        revisionParam.parse(c.req.param("revision")),
+      ),
+    }),
+  );
+  app.post("/api/presentations/:id/versions/:revision/restore", async (c) => {
+    const { expected } = z
+      .object({ expected: savePresentationInput.shape.revision })
+      .parse(await c.req.json());
+    return c.json(
+      await service.restore(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        revisionParam.parse(c.req.param("revision")),
+        expected,
+      ),
+    );
+  });
+  app.post("/api/presentations/:id/versions/:revision/remove", async (c) => {
+    z.object({})
+      .strict()
+      .parse(await c.req.json());
+    await service.removeVersion(
+      c.get("session").user,
+      id.parse(c.req.param("id")),
+      revisionParam.parse(c.req.param("revision")),
+    );
+    return c.json({ ok: true });
+  });
   app.get("/api/presentations/:id/pptx", async (c) => {
     const { name, bytes } = await service.export(
       c.get("session").user,
       id.parse(c.req.param("id")),
+      revisionParam.optional().parse(c.req.query("revision")),
     );
     c.header(
       "Content-Type",

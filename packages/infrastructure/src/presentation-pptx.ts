@@ -3,7 +3,11 @@ import {
   presentationDocument,
   type PresentationDocument,
 } from "@tuyile/contracts";
-import { layoutPresentationSlide, presentationSize } from "@tuyile/contracts";
+import {
+  chartColors,
+  layoutPresentationSlide,
+  presentationSize,
+} from "@tuyile/contracts";
 
 type Image = {
   bytes: Uint8Array;
@@ -47,6 +51,29 @@ export async function exportPresentationPptx(
         });
         continue;
       }
+      if (element.kind === "chart") {
+        slide.addChart(
+          element.type === "bar"
+            ? presentation.ChartType.bar
+            : presentation.ChartType.line,
+          element.data.series.map((entry) => ({
+            name: entry.name,
+            values: entry.values,
+            labels: element.data.labels,
+          })),
+          {
+            ...element.box,
+            barDir: "col",
+            chartColors,
+            showLegend: element.data.series.length > 1,
+            legendPos: "b",
+            showTitle: false,
+            catAxisLabelFontSize: 10,
+            valAxisLabelFontSize: 10,
+          },
+        );
+        continue;
+      }
       const assetId = assets.get(element.sourceId);
       if (!assetId) throw new Error("PRESENTATION_IMAGE_UNAVAILABLE");
       let image = images.get(assetId);
@@ -78,7 +105,16 @@ export async function exportPresentationPptx(
         h: height,
       });
     }
-    if (page.notes) slide.addNotes(page.notes);
+    const citations = document.materials
+      .filter((material) => page.sourceIds.includes(material.id))
+      .map((item) => item.label);
+    const notes = [
+      page.notes,
+      citations.length ? `素材来源：${citations.join("、")}` : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    if (notes) slide.addNotes(notes);
   }
   return new Uint8Array(
     (await presentation.write({

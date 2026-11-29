@@ -86,8 +86,10 @@ export class PgTasksRepository extends PgCreationContext {
       if (target.revision !== input.revision)
         throw new AppError("PRESENTATION_CONFLICT", 409);
       const saved = presentationDocument.parse(target.document);
-      if (!saved.slides.some((slide) => slide.id === input.slideId))
-        throw new AppError("NOT_FOUND", 404);
+      const slide = saved.slides.find((item) => item.id === input.slideId);
+      if (!slide) throw new AppError("NOT_FOUND", 404);
+      if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+      if (slide.chart) throw new AppError("PRESENTATION_CHART_VISUAL", 409);
       const assets = new Set(
         saved.materials.flatMap((material) =>
           material.kind === "image" ? [material.assetId] : [],

@@ -144,3 +144,10 @@
   object-fit: contain;
   object-position: left;
 }
+.presentation-version-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding-block: 8px;
+  border-top: 1px solid #dce6f1;
+}

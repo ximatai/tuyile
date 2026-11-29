@@ -18,6 +18,7 @@ import {
   Input,
   Modal,
   Select,
+  Table,
   Upload,
   useConfirm,
 } from "@tuyile/ui";
@@ -26,7 +27,10 @@ import {
   presentationSize,
   presentationImageRoles,
   presentationStyles,
-  retainSlideImage,
+  composePresentationRevision,
+  presentationPreflight,
+  presentationChartDrawing,
+  type PresentationVersionSummary,
   type ImageTask,
   type PresentationImageInput,
   type PresentationDocument,
@@ -37,6 +41,7 @@ import {
 } from "@tuyile/contracts";
 import { ApiError, client } from "./api";
 import { useSessionState } from "./session-state";
+import { PresentationDataDialog } from "./presentation-data-dialog";
 import { PresentationVisualDialog } from "./presentation-visual-dialog";
 import "./presentations.css";
 
@@ -171,6 +176,65 @@ function SlidePreview({
               {element.text}
             </div>
           );
+        if (element.kind === "chart") {
+          const drawing = presentationChartDrawing(
+            element.data,
+            element.type,
+            320,
+            250,
+          );
+          const axis = drawing.axis;
+          return (
+            <svg
+              key={index}
+              style={style}
+              viewBox="0 0 320 250"
+              role="img"
+              aria-label={element.data.series
+                .map((entry) => entry.name)
+                .join("、")}
+            >
+              <line
+                x1={axis.x1}
+                x2={axis.x2}
+                y1={axis.y}
+                y2={axis.y}
+                stroke="#637F9B"
+              />
+              {drawing.bars.map((bar, i) => (
+                <rect
+                  key={i}
+                  x={bar.x}
+                  y={bar.y}
+                  width={bar.width}
+                  height={bar.height}
+                  fill={`#${bar.color}`}
+                />
+              ))}
+              {drawing.lines.map((line) => (
+                <polyline
+                  key={line.color}
+                  points={line.points.map((point) => point.join(",")).join(" ")}
+                  fill="none"
+                  stroke={`#${line.color}`}
+                  strokeWidth={2}
+                />
+              ))}
+              {drawing.labels.map((item) => (
+                <text
+                  key={item.x}
+                  x={item.x}
+                  y={item.y}
+                  textAnchor="middle"
+                  fontSize={10}
+                  fill="#1F3852"
+                >
+                  {item.label}
+                </text>
+              ))}
+            </svg>
+          );
+        }
         const material = materials.find((item) => item.id === element.sourceId);
         return material?.kind === "image" ? (
           <img
@@ -243,6 +307,32 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [copyToOpen, setCopyToOpen] = useState<string>();
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState<string>();
+  const [range, setRange] = useState<string[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showPreflight, setShowPreflight] = useState(false);
+  const [dataDialog, setDataDialog] = useState(false);
+  const [dataSourceId, setDataSourceId] = useState<string>();
+  const [version, setVersion] = useState<number>();
+  const history = useQuery({
+    enabled: showHistory,
+    queryKey: ["presentation-versions", id],
+    queryFn: ({ signal }) =>
+      api<{ versions: PresentationVersionSummary[] }>(
+        `${endpoint}/versions`,
+        undefined,
+        signal,
+      ),
+  });
+  const versionData = useQuery({
+    enabled: showHistory && version !== undefined,
+    queryKey: ["presentation-version", id, version],
+    queryFn: ({ signal }) =>
+      api<{ document: PresentationDocument }>(
+        `${endpoint}/versions/${version}`,
+        undefined,
+        signal,
+      ),
+  });
   const [sources, setSources] = useState<string[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -350,8 +440,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             <strong>{material.label}</strong>
             {material.kind === "image" ? (
               <img src={imageUrl(material.assetId)} alt="" draggable={false} />
-            ) : (
+            ) : material.kind === "text" ? (
               <p>{material.text}</p>
+            ) : (
+              <p>
+                {material.rows.length - 1} 行 · {material.rows[0].join("、")}
+              </p>
             )}
           </div>
         ),
@@ -359,7 +453,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     })),
     ...document.slides.map((slide, index) => ({
       id: slide.id,
-      selected: active === slide.id,
+      selected: active === slide.id || range.includes(slide.id),
       position: { x: slide.x, y: slide.y },
       style: { width: 288 },
       data: {
@@ -407,6 +501,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       | Omit<
           Extract<PresentationDocument["materials"][number], { kind: "image" }>,
           "id" | "x" | "y"
+        >
+      | Omit<
+          Extract<PresentationDocument["materials"][number], { kind: "data" }>,
+          "id" | "x" | "y"
         >,
   ) => {
     change({
@@ -422,11 +520,81 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       ],
     });
   };
+  const warnings = presentationPreflight(document);
+  const dataSource = document.materials.find(
+    (item) => item.id === dataSourceId && item.kind === "data",
+  );
+  const download = () =>
+    void run(async () => {
+      const saved = await save();
+      const response = await fetch(
+        `/api${endpoint}/pptx?revision=${saved.revision}`,
+        {
+          signal: lifetime.current!.signal,
+          credentials: "same-origin",
+        },
+      );
+      if (!response.ok) throw new ApiError((await response.json()).error.code);
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = window.document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${load.data!.name}.pptx`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+  const candidateScope =
+    candidate?.scope ?? (candidate?.slideId ? [candidate.slideId] : undefined);
+  const proposed = candidate?.draft
+    ? composePresentationRevision(
+        document,
+        candidate.draft,
+        candidateScope,
+        candidate.preserveVisual !== false,
+        (index) => `candidate-${index}`,
+      )
+    : undefined;
+  const visibleCandidate = proposed?.slides.flatMap((slide, index) =>
+    !candidateScope ||
+    candidateScope.includes(slide.id) ||
+    slide.id.startsWith("candidate-")
+      ? [{ slide, index }]
+      : [],
+  );
+  const historical = versionData.data?.document;
+  const oldById = new Map(historical?.slides.map((slide) => [slide.id, slide]));
+  const newById = new Map(document.slides.map((slide) => [slide.id, slide]));
+  const changedIds = historical
+    ? [...new Set([...oldById.keys(), ...newById.keys()])].filter(
+        (slideId) =>
+          historical.style !== document.style ||
+          JSON.stringify(historical.materials) !==
+            JSON.stringify(document.materials) ||
+          JSON.stringify(oldById.get(slideId)) !==
+            JSON.stringify(newById.get(slideId)) ||
+          historical.slides.findIndex((slide) => slide.id === slideId) !==
+            document.slides.findIndex((slide) => slide.id === slideId),
+      )
+    : [];
   return (
     <section className="presentation-workspace">
       <div className="presentation-workspace-toolbar">
         <Link to="/presentations">演示文稿</Link>
         <h1>{load.data.name}</h1>
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() => setShowHistory(true)}
+        >
+          版本历史
+        </Button>
+        <Button
+          type="button"
+          disabled={!document.slides.length || busy}
+          onClick={() => setShowPreflight(true)}
+        >
+          交付检查
+        </Button>
+
         <Select
           aria-label="演示主题"
           value={document.style ?? "engineering"}
@@ -451,21 +619,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         <Button
           disabled={busy || !document.slides.length}
           onClick={() =>
-            void run(async () => {
-              await save();
-              const response = await fetch(`/api${endpoint}/pptx`, {
-                signal: lifetime.current!.signal,
-                credentials: "same-origin",
-              });
-              if (!response.ok)
-                throw new ApiError((await response.json()).error.code);
-              const url = URL.createObjectURL(await response.blob());
-              const anchor = window.document.createElement("a");
-              anchor.href = url;
-              anchor.download = `${load.data!.name}.pptx`;
-              anchor.click();
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
-            })
+            warnings.length ? setShowPreflight(true) : download()
           }
         >
           导出 PPTX
@@ -491,6 +645,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 state.queries.setQueryData(["presentation", id], latest);
                 setDraft(undefined);
                 setTarget(undefined);
+                setRange([]);
                 setConflict(false);
               });
             }}
@@ -528,6 +683,13 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             >
               添加文案
             </Button>
+            <Button
+              type="button"
+              disabled={busy || document.materials.length >= 80}
+              onClick={() => setDataDialog(true)}
+            >
+              添加数据表
+            </Button>
             <Upload
               accept="image/png,image/jpeg,image/webp"
               showUploadList={false}
@@ -563,9 +725,26 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             nodesConnectable={false}
             deleteKeyCode={null}
             minZoom={0.15}
-            onNodeClick={(_, node) => {
-              if (document.slides.some((slide) => slide.id === node.id))
-                setActive(node.id);
+            onNodeClick={(event, node) => {
+              const slide = document.slides.find((item) => item.id === node.id);
+              if (!slide) {
+                if (
+                  document.materials.some(
+                    (item) => item.id === node.id && item.kind === "data",
+                  )
+                )
+                  setDataSourceId(node.id);
+                return;
+              }
+              setActive(node.id);
+              if (event.shiftKey && !slide.locked) {
+                setTarget(undefined);
+                setRange((previous) =>
+                  previous.includes(slide.id)
+                    ? previous.filter((id) => id !== slide.id)
+                    : [...previous, slide.id],
+                );
+              }
             }}
             onNodesChange={(changes) => {
               if (inFlight.current) return;
@@ -708,17 +887,39 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               ...document.slides.map((slide, index) => ({
                 value: slide.id,
                 label: `${index + 1}. ${slide.title}`,
+                disabled: !!slide.locked,
               })),
             ]}
-            onChange={(value) => setTarget(value === "all" ? undefined : value)}
+            onChange={(value) => {
+              setRange([]);
+              setTarget(value === "all" ? undefined : value);
+            }}
           />
-          {target && (
+          {document.slides.length > 1 && (
+            <Select
+              mode="multiple"
+              aria-label="跨页修改范围"
+              placeholder="选页改稿，也可在画布按 Shift 点选"
+              value={range}
+              disabled={busy}
+              options={document.slides.map((slide, index) => ({
+                value: slide.id,
+                label: `${index + 1}. ${slide.title}`,
+                disabled: !!slide.locked,
+              }))}
+              onChange={(next) => {
+                setTarget(undefined);
+                setRange(next);
+              }}
+            />
+          )}
+          {(target || range.length > 0) && (
             <Checkbox
               checked={preserveVisual}
               disabled={busy}
               onChange={(event) => setPreserveVisual(event.target.checked)}
             >
-              保留本页已采用的配图
+              保留所选页面已采用的配图
             </Checkbox>
           )}
           {target && (
@@ -740,10 +941,13 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   revision: current.revision,
                   instruction: instruction.trim(),
                   materialIds: selectedSources,
-                  slideId: target,
+                  slideId:
+                    target ?? (range.length === 1 ? range[0] : undefined),
+                  ...(range.length > 1 && { slideIds: range }),
                   ...(vision && { vision: true }),
                   ...(target && reviewSlide && { reviewSlide: true }),
-                  ...(target && !preserveVisual && { preserveVisual: false }),
+                  ...((target || range.length) &&
+                    !preserveVisual && { preserveVisual: false }),
                 };
                 const fingerprint = JSON.stringify(input);
                 if (retry.current?.fingerprint !== fingerprint)
@@ -762,7 +966,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               })
             }
           >
-            {target ? "请 Agent 修改本页" : "请 Agent 编排整稿"}
+            {range.length > 1
+              ? "请 Agent 修改选中页面"
+              : target || range.length
+                ? "请 Agent 修改本页"
+                : "请 Agent 编排整稿"}
           </Button>
           {jobs.error && <Alert type="error" title={errorText(jobs.error)} />}
           {jobs.data?.jobs.map((job) => (
@@ -811,6 +1019,28 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           {activeSlide && (
             <section className="presentation-selected">
               <h3>{activeSlide.title}</h3>
+              <Checkbox
+                checked={!!activeSlide.locked}
+                disabled={busy}
+                onChange={(event) => {
+                  if (event.target.checked) {
+                    setRange((ids) =>
+                      ids.filter((id) => id !== activeSlide.id),
+                    );
+                    if (activeSlide.id === target) setTarget(undefined);
+                  }
+                  change({
+                    ...document,
+                    slides: document.slides.map((item) =>
+                      item.id === activeSlide.id
+                        ? { ...item, locked: event.target.checked }
+                        : item,
+                    ),
+                  });
+                }}
+              >
+                锁定本页
+              </Checkbox>
               {activeSlide.sourceIds.length ? (
                 activeSlide.sourceIds.map((id) => (
                   <div key={id} className="presentation-material-choice">
@@ -819,7 +1049,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     </span>
                     <Button
                       type="button"
-                      disabled={busy}
+                      disabled={busy || !!activeSlide.locked}
                       onClick={() =>
                         change({
                           ...document,
@@ -830,6 +1060,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                   sourceIds: slide.sourceIds.filter(
                                     (sourceId) => sourceId !== id,
                                   ),
+                                  ...(slide.chart?.sourceId === id && {
+                                    chart: undefined,
+                                    layout: "text" as const,
+                                  }),
                                   ...(slide.imageSourceId === id && {
                                     imageSourceId: undefined,
                                     layout:
@@ -869,8 +1103,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 </Button>
                 <Button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !!activeSlide.locked}
                   onClick={() => {
+                    setRange([]);
                     setTarget(activeSlide.id);
                     window.document
                       .getElementById("presentation-instruction")
@@ -881,7 +1116,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 </Button>
                 <Button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || activeSlide.locked || !!activeSlide.chart}
                   onClick={() => setVisual(activeSlide)}
                 >
                   生成本页配图
@@ -889,7 +1124,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
 
                 <Button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !!activeSlide.locked}
                   onClick={async () => {
                     if (
                       !(await confirm(`移除放映页面「${activeSlide.title}」？`))
@@ -903,6 +1138,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     });
                     setActive(undefined);
                     if (target === activeSlide.id) setTarget(undefined);
+                    setRange((ids) =>
+                      ids.filter((id) => id !== activeSlide.id),
+                    );
                   }}
                 >
                   移除页面
@@ -927,16 +1165,16 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   <article key={task.id} className="presentation-job">
                     <strong>{page?.title ?? "已移除页面"}</strong>
                     <span>
-                      {
-                        {
-                          queued: "排队中",
-                          running: "生成中",
-                          succeeded: "已生成",
-                          partial: "部分完成",
-                          failed: "未完成",
-                          cancelled: "已取消",
-                        }[task.state]
-                      }
+                      {task.pendingReview
+                        ? "结果待核验"
+                        : {
+                            queued: "排队中",
+                            running: "生成中",
+                            succeeded: "已生成",
+                            partial: "部分完成",
+                            failed: "未完成",
+                            cancelled: "已取消",
+                          }[task.state]}
                     </span>
                     {task.errorCode && (
                       <small>{new ApiError(task.errorCode).message}</small>
@@ -1011,6 +1249,195 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           )}
         </aside>
       </div>
+      {dataSource?.kind === "data" && (
+        <Modal
+          title={dataSource.label}
+          open
+          width={800}
+          footer={null}
+          onCancel={() => setDataSourceId(undefined)}
+        >
+          <Table
+            pagination={{ pageSize: 10 }}
+            size="small"
+            rowKey="index"
+            columns={dataSource.rows[0].map((label, index) => ({
+              title: label,
+              key: index,
+              render: (_: unknown, item: { cells: string[] }) =>
+                item.cells[index],
+            }))}
+            dataSource={dataSource.rows
+              .slice(1)
+              .map((cells, index) => ({ cells, index }))}
+          />
+        </Modal>
+      )}
+      {dataDialog && (
+        <PresentationDataDialog
+          onClose={() => setDataDialog(false)}
+          onAdd={(label, rows) => {
+            addMaterial({ kind: "data", label, rows });
+            setDataDialog(false);
+          }}
+        />
+      )}
+      <Modal
+        title="交付检查"
+        width={650}
+        open={showPreflight}
+        onCancel={() => setShowPreflight(false)}
+        footer={
+          <Button
+            className="primary"
+            type="button"
+            loading={busy}
+            onClick={download}
+          >
+            下载可编辑 PPTX
+          </Button>
+        }
+      >
+        {warnings.length ? (
+          <>
+            <Alert type="warning" title="请在导出前核对以下页面" />
+            <ul>
+              {warnings.map((item) => (
+                <li key={item.page}>
+                  第 {item.page} 页 · {item.title} · {item.issues.join("、")}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <Alert type="success" title="未发现待处理内容或明显版式溢出" />
+        )}
+        <p>可编辑文字、图片、基础图表和讲者备注随 PPTX 导出。</p>
+      </Modal>
+      <Modal
+        title="版本历史"
+        width={900}
+        open={showHistory}
+        onCancel={() => {
+          setShowHistory(false);
+          setVersion(undefined);
+        }}
+        footer={
+          version !== undefined &&
+          version !== load.data.revision &&
+          historical ? (
+            <>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  if (
+                    !(await confirm(
+                      `移除版本 ${version}？移除后无法从历史恢复它。`,
+                    ))
+                  )
+                    return;
+                  void run(async () => {
+                    await api(
+                      `${endpoint}/versions/${version}/remove`,
+                      {},
+                      lifetime.current!.signal,
+                    );
+                    setVersion(undefined);
+                    await history.refetch();
+                  });
+                }}
+              >
+                移除此历史版本
+              </Button>
+              <Button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={async () => {
+                  if (!(await confirm("将此历史版本恢复为一份新的当前版本？")))
+                    return;
+                  void run(async () => {
+                    const current = await save();
+                    const restored = await api<PresentationSnapshot>(
+                      `${endpoint}/versions/${version}/restore`,
+                      { expected: current.revision },
+                      lifetime.current!.signal,
+                    );
+                    state.queries.setQueryData(["presentation", id], restored);
+                    setVersion(undefined);
+                    setTarget(undefined);
+                    setRange([]);
+                    await history.refetch();
+                  });
+                }}
+              >
+                恢复为新版本
+              </Button>
+            </>
+          ) : null
+        }
+      >
+        <Select
+          style={{ width: "100%" }}
+          aria-label="选择历史版本"
+          virtual={false}
+          placeholder="选择版本，与当前文稿对比"
+          value={version}
+          onChange={setVersion}
+          options={history.data?.versions.map((item) => ({
+            value: item.revision,
+            label: `版本 ${item.revision} · ${new Date(item.createdAt).toLocaleString("zh-CN")}`,
+          }))}
+        />
+        {(history.error || versionData.error) && (
+          <Alert
+            type="error"
+            title={errorText(history.error ?? versionData.error)}
+          />
+        )}
+        {historical && (
+          <>
+            <p>
+              历史版本 {historical.slides.length} 页 · 当前{" "}
+              {document.slides.length} 页
+            </p>
+            {!changedIds.length && <p>页面内容和顺序一致。</p>}
+            {changedIds.map((slideId) => {
+              const before = oldById.get(slideId);
+              const after = newById.get(slideId);
+              return (
+                <div key={slideId} className="presentation-version-comparison">
+                  <div>
+                    {before ? (
+                      <SlidePreview
+                        slide={before}
+                        page={historical.slides.indexOf(before) + 1}
+                        style={historical.style}
+                        materials={historical.materials}
+                      />
+                    ) : (
+                      <p>历史版本中无此页</p>
+                    )}
+                  </div>
+                  <div>
+                    {after ? (
+                      <SlidePreview
+                        slide={after}
+                        page={document.slides.indexOf(after) + 1}
+                        style={document.style}
+                        materials={document.materials}
+                      />
+                    ) : (
+                      <p>当前版本中无此页</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
+      </Modal>
       {visual && (
         <PresentationVisualDialog
           key={visual.id}
@@ -1098,6 +1525,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               onClick={async () => {
                 if (
                   !candidate.slideId &&
+                  !candidate.scope &&
                   document.slides.length &&
                   !(await confirm(
                     "当前放映页面将由这份方案替换，画布素材会保留。",
@@ -1128,39 +1556,59 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               title="画布已有新修改，请核对后提交新的规划。"
             />
           )}
-        {candidate?.draft?.slides.map((slide, index) => (
-          <section key={index} className="presentation-candidate">
-            <SlidePreview
-              slide={{
-                ...(candidate.slideId && candidate.preserveVisual !== false
-                  ? (() => {
-                      const original = document.slides.find(
-                        (item) => item.id === candidate.slideId,
-                      );
-                      return original
-                        ? retainSlideImage(slide, original)
-                        : slide;
-                    })()
-                  : slide),
-                id: "",
-                x: 0,
-                y: 0,
-              }}
-              page={
-                candidate.slideId
-                  ? Math.max(
-                      1,
+        {candidateScope && (
+          <Alert
+            type="info"
+            title={`修改范围 · ${candidateScope.length} 页`}
+            description={document.slides
+              .filter((slide) => candidateScope.includes(slide.id))
+              .map((slide) => slide.title)
+              .join("、")}
+          />
+        )}
+        {proposed && (
+          <p>
+            采用后的放映顺序：
+            {proposed.slides
+              .map((slide, index) => `${index + 1}. ${slide.title}`)
+              .join(" · ")}
+          </p>
+        )}
+        {visibleCandidate?.map(({ slide, index }) => (
+          <section key={slide.id} className="presentation-candidate">
+            {candidateScope && newById.has(slide.id) ? (
+              <div className="presentation-version-comparison">
+                <div>
+                  <strong>当前</strong>
+                  <SlidePreview
+                    slide={newById.get(slide.id)!}
+                    page={
                       document.slides.findIndex(
-                        (item) => item.id === candidate.slideId,
-                      ) + 1,
-                    )
-                  : index + 1
-              }
-              materials={document.materials}
-              style={
-                (!candidate.slideId && candidate.draft?.style) || document.style
-              }
-            />
+                        (item) => item.id === slide.id,
+                      ) + 1
+                    }
+                    materials={document.materials}
+                    style={document.style}
+                  />
+                </div>
+                <div>
+                  <strong>方案</strong>
+                  <SlidePreview
+                    slide={slide}
+                    page={index + 1}
+                    materials={document.materials}
+                    style={proposed?.style}
+                  />
+                </div>
+              </div>
+            ) : (
+              <SlidePreview
+                slide={slide}
+                page={index + 1}
+                materials={document.materials}
+                style={proposed?.style}
+              />
+            )}
             <details>
               <summary>查看本页完整文字</summary>
               <h3>{slide.title}</h3>

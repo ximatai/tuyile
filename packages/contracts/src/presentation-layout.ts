@@ -1,3 +1,4 @@
+import { readPresentationChart } from "./presentation.js";
 import type {
   PresentationDocument,
   PresentationSlide,
@@ -7,6 +8,12 @@ export const presentationSize = { width: 13.333333, height: 7.5 };
 export type SlideBox = { x: number; y: number; w: number; h: number };
 export type SlideElement =
   | { kind: "image"; sourceId: string; box: SlideBox }
+  | {
+      kind: "chart";
+      type: "bar" | "line";
+      data: NonNullable<ReturnType<typeof readPresentationChart>>;
+      box: SlideBox;
+    }
   | {
       kind: "text";
       text: string;
@@ -50,7 +57,8 @@ export function layoutPresentationSlide(
   const section = slide.layout === "section";
   const dark = cover || section;
   const image = slide.imageSourceId;
-  const textWidth = image ? 5.7 : 11.7;
+  const chart = slide.chart;
+  const textWidth = image || chart ? 5.7 : 11.7;
   const elements: SlideElement[] = [];
   if (image) {
     elements.push({
@@ -58,6 +66,20 @@ export function layoutPresentationSlide(
       sourceId: image,
       box: { x: 6.8, y: cover ? 0.6 : 1.55, w: 5.75, h: cover ? 6.3 : 4.9 },
     });
+  }
+  if (chart) {
+    const source = design?.materials.find((item) => item.id === chart.sourceId);
+    const data =
+      source?.kind === "data"
+        ? readPresentationChart(chart, source.rows)
+        : undefined;
+    if (data)
+      elements.push({
+        kind: "chart",
+        type: chart.type,
+        data,
+        box: { x: 6.66, y: 1.72, w: 5.88, h: 4.77 },
+      });
   }
   if (!cover) {
     const header = design?.materials.find(
@@ -97,7 +119,7 @@ export function layoutPresentationSlide(
         w: textWidth,
         h: dark ? 2.58 : 4.22,
       },
-      fontSize: image ? 18 : 22,
+      fontSize: image || chart ? 18 : 22,
       color: dark ? palette.tint : palette.secondary,
     });
   }
@@ -109,4 +131,38 @@ export function layoutPresentationSlide(
     color: dark ? palette.tint : palette.secondary,
   });
   return { background: dark ? palette.dark : palette.light, elements };
+}
+
+export function presentationPreflight(document: PresentationDocument) {
+  return document.slides.flatMap((slide, index) => {
+    const { elements } = layoutPresentationSlide(slide, index + 1, document);
+    const issues: string[] = [];
+    if (
+      elements.some((element) => {
+        if (element.kind !== "text") return false;
+        const columns = (element.box.w * 72) / element.fontSize;
+        const lines = element.text.split("\n").reduce((total, line) => {
+          const length = [...line].reduce(
+            (count, character) =>
+              count + (character.codePointAt(0)! > 0x2ff ? 1 : 0.59),
+            0,
+          );
+          return total + Math.max(1, Math.ceil(length / columns));
+        }, 0);
+        return lines * element.fontSize * 1.16 > element.box.h * 72;
+      })
+    )
+      issues.push("文字可能超出版面或缩得过小");
+    if (slide.visualPrompt && !slide.imageSourceId && !slide.chart)
+      issues.push("有待处理的配图建议");
+    if (
+      [slide.title, ...slide.body, slide.notes].some(
+        (text) => text && /待确认|待补充|\bTBD\b/i.test(text),
+      )
+    )
+      issues.push("仍有待确认内容");
+    return issues.length
+      ? [{ page: index + 1, title: slide.title, issues }]
+      : [];
+  });
 }

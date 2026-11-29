@@ -358,6 +358,7 @@ class PgLibraryRepository
       await this.c.query(
         `SELECT 'canvas' kind,c.project_id id,p.name label,p.id project_id FROM canvas_references c JOIN projects p ON p.id=c.project_id WHERE c.workspace_id=$1 AND c.asset_id=$2
    UNION ALL SELECT 'presentation',d.id,d.name,NULL::uuid FROM presentation_references r JOIN presentations d ON d.workspace_id=r.workspace_id AND d.id=r.presentation_id WHERE r.workspace_id=$1 AND r.asset_id=$2
+   UNION ALL SELECT DISTINCT 'presentation',d.id,d.name || '（历史版本）',NULL::uuid FROM presentation_version_references r JOIN presentations d ON d.workspace_id=r.workspace_id AND d.id=r.presentation_id WHERE r.workspace_id=$1 AND r.asset_id=$2 AND NOT EXISTS(SELECT 1 FROM presentation_references current WHERE current.presentation_id=d.id AND current.asset_id=r.asset_id)
    UNION ALL SELECT 'derivative',a.id,'SVG 栅格副本（请先删除副本）',NULL::uuid FROM image_assets a WHERE a.workspace_id=$1 AND a.derived_from=$2 AND a.state IN ('staging','ready','deleting')
    UNION ALL SELECT 'derivative',a.id,'SVG 修订稿（请先删除修订稿）',NULL::uuid FROM image_assets a WHERE a.workspace_id=$1 AND a.revision_of=$2 AND a.state IN ('staging','ready','deleting')
    UNION ALL SELECT 'draft',d.project_id,'创作草稿',d.project_id FROM draft_references d WHERE d.workspace_id=$1 AND d.asset_id=$2

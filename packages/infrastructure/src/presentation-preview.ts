@@ -1,6 +1,7 @@
 import sharp, { type OverlayOptions } from "sharp";
 import {
   layoutPresentationSlide,
+  presentationChartDrawing,
   presentationSize,
   type PresentationRenderInput,
 } from "@tuyile/contracts";
@@ -56,6 +57,38 @@ export async function renderPresentationPreview(
       w: number;
       h: number;
     };
+    if (element.kind === "chart") {
+      const drawing = presentationChartDrawing(
+        element.data,
+        element.type,
+        box.w,
+        box.h,
+      );
+      const axis = drawing.axis;
+      const marks = [
+        `<line x1="${axis.x1}" x2="${axis.x2}" y1="${axis.y}" y2="${axis.y}" stroke="#637F9B"/>`,
+        ...drawing.bars.map(
+          (bar) =>
+            `<rect x="${bar.x}" y="${bar.y}" width="${bar.width}" height="${bar.height}" fill="#${bar.color}"/>`,
+        ),
+        ...drawing.lines.map(
+          (line) =>
+            `<polyline points="${line.points.map((point) => point.join(",")).join(" ")}" fill="none" stroke="#${line.color}" stroke-width="2"/>`,
+        ),
+        ...drawing.labels.map(
+          (item) =>
+            `<text x="${item.x}" y="${item.y}" text-anchor="middle" font-size="10" fill="#1F3852">${xml(item.label)}</text>`,
+        ),
+      ];
+      layers.push({
+        input: Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}">${marks.join("")}</svg>`,
+        ),
+        left: box.x,
+        top: box.y,
+      });
+      continue;
+    }
     if (element.kind === "image") {
       const asset = input.materials.find(
         (item) => item.id === element.sourceId,

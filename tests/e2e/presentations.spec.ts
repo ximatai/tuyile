@@ -180,3 +180,82 @@ test("recovers a lost save acknowledgement and keeps conflicting edits as a copy
   const original = await (await page.request.get(endpoint)).json();
   expect(original.document.materials).toEqual([]);
 });
+
+test("reviews an annual brief with a source chart, locked cover, and restored history", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAdmin(page);
+  await ensureTestPlanner(page, "annual-report-planner");
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("年度汇报样稿");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await page.getByRole("button", { name: "添加数据表" }).click();
+  const table = page.getByRole("dialog", { name: "添加数据表" });
+  await table.getByRole("textbox", { name: "数据表名称" }).fill("季度交付数");
+  await table
+    .getByRole("textbox", { name: "表格数据" })
+    .fill("季度,交付数\n一季度,24\n二季度,38\n三季度,42\n四季度,56");
+  await table.getByRole("button", { name: "加入画布" }).click();
+  const instruction = page.getByRole("textbox", { name: "汇报目标或修改要求" });
+  await instruction.fill("年度目标待确认，先展示已知季度交付数");
+  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+  await page.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(page.locator(".presentation-page-node")).toHaveCount(2);
+  await page
+    .locator(".presentation-page-node")
+    .filter({ hasText: "年度汇报样稿" })
+    .first()
+    .click();
+  await page.getByRole("checkbox", { name: "锁定本页" }).check();
+  await page.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+
+  await instruction.fill("把趋势结论压缩成一句");
+  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "把趋势结论压缩成一句" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await expect(page.getByText("修改范围 · 1 页")).toBeVisible();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(
+    page.locator(".presentation-page-node").filter({ hasText: "年度汇报样稿" }),
+  ).toHaveCount(1);
+  await expect(
+    page
+      .locator(".presentation-page-node")
+      .filter({ hasText: "把趋势结论压缩成一句" }),
+  ).toHaveCount(1);
+
+  await page.getByRole("button", { name: "版本历史" }).click();
+  const history = page.getByRole("dialog", { name: "版本历史" });
+  await history.getByRole("combobox", { name: "选择历史版本" }).click();
+  await page.getByRole("option", { name: /版本 3 ·/ }).click();
+  await history.getByRole("button", { name: "恢复为新版本" }).click();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(
+    page
+      .locator(".presentation-page-node")
+      .filter({ hasText: "年度目标待确认" }),
+  ).toHaveCount(1);
+  await history.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(history).toBeHidden();
+
+  await page.getByRole("button", { name: "导出 PPTX" }).click();
+  const preflight = page.getByRole("dialog", { name: "交付检查" });
+  await expect(preflight.getByText(/仍有待确认内容/)).toBeVisible();
+  const download = page.waitForEvent("download");
+  await preflight.getByRole("button", { name: "下载可编辑 PPTX" }).click();
+  const output = test.info().outputPath("annual-summary.pptx");
+  await (await download).saveAs(output);
+  const files = unzipSync(await readFile(output));
+  expect(strFromU8(files["ppt/charts/chart1.xml"])).toContain("<c:v>56</c:v>");
+  expect(Object.keys(files)).toContain(
+    "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+  );
+});

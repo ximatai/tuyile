@@ -28,6 +28,10 @@ const messages: Record<string, string> = {
     "引用文案已删除或内容为空，请补充内容或移除引用。",
   PROMPT_TOO_LONG:
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
+  PRESENTATION_SLIDE_LOCKED:
+    "所选页面已锁定，解锁后才能让 Agent 修改或采用配图。",
+  PRESENTATION_CHART_VISUAL: "此页使用可编辑图表。需要配图时请先调整该页内容。",
+  PRESENTATION_VERSION_CURRENT: "当前版本不能从历史记录移除。",
   PRESENTATION_CONFLICT: "文稿已在其他操作中更新，当前修改仍保留。",
   PRESENTATION_VISUAL_STALE:
     "文稿已在配图提交后更新，请复核当前页面，再明确选择是否采用。",
