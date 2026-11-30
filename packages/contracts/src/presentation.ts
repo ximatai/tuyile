@@ -170,6 +170,14 @@ export function hasDeliveryEvidence(slide: {
     )
   );
 }
+export function usesOriginalProjection(slide: PresentationSlide) {
+  return (
+    !!slide.projectOriginal &&
+    !slide.fullPageSourceId &&
+    !slide.chart &&
+    hasDeliveryEvidence(slide)
+  );
+}
 export function protectedVisualBoxes(slide: {
   imageSourceId?: string;
   layout?: string;
@@ -194,6 +202,7 @@ const slideContent = z.object({
   sourceIds: z.array(z.uuid()).max(16),
   imageSourceId: z.uuid().optional(),
   visualPrompt: plainText(1200).optional(),
+  projectOriginal: z.literal(true).optional(),
   deliveryText: deliveryText.optional(),
   expression: slideExpression.optional(),
   chart: presentationChart.optional(),
@@ -430,7 +439,14 @@ export const presentationPlanningContext = z.object({
     .optional(),
   retainedImageId: z.uuid().optional(),
   retainedImages: z
-    .array(z.object({ slideId: z.uuid(), imageId: z.uuid() }))
+    .array(
+      z.object({
+        slideId: z.uuid(),
+        imageId: z.uuid(),
+        projected: z.boolean().optional(),
+        followUpSourceId: z.uuid().optional(),
+      }),
+    )
     .optional(),
   scope: z.array(z.uuid()).optional(),
   allowedOrigins: z.array(z.uuid()).optional(),
@@ -504,7 +520,7 @@ export function presentationDraftProblems(
     problems.push("slides.originId · 必须来自 allowedOrigins，且不能重复。");
   const reserved = new Set(origins);
   const retained = new Map(
-    context.retainedImages?.map((image) => [image.slideId, image.imageId]),
+    context.retainedImages?.map((image) => [image.slideId, image]),
   );
   const retainedDelivery = new Map(
     context.retainedDeliverySources?.map((item) => [
@@ -520,8 +536,8 @@ export function presentationDraftProblems(
     const page =
       slide.originId ??
       (fallback && !reserved.has(fallback) ? fallback : undefined);
-    const image =
-      context.retainedImageId ?? (page ? retained.get(page) : undefined);
+    const binding = page ? retained.get(page) : undefined;
+    const image = context.retainedImageId ?? binding?.imageId;
     const deliverySource = page && retainedDelivery.get(page);
     if (
       image &&
@@ -543,12 +559,23 @@ export function presentationDraftProblems(
         ),
       );
       if (image) adoptedSources.add(image);
+      if (binding?.projected) {
+        if (binding.followUpSourceId)
+          adoptedSources.add(binding.followUpSourceId);
+        const otherEvidence = slide.expression?.evidence.filter(
+          (item) => item.kind !== "image" || item.sourceId !== image,
+        );
+        if ((otherEvidence?.length ?? 0) + 1 > 8)
+          problems.push(
+            `${location}.expression.evidence · 计入保留的截图证据后最多 8 项，请减少其他证据。`,
+          );
+      }
       if (deliverySource) adoptedSources.add(deliverySource);
       else if (slide.deliveryText)
         adoptedSources.add(slide.deliveryText.sourceId);
       if (adoptedSources.size > 16)
         problems.push(
-          `${location}.sourceIds · 计入保留的原图和送审核定文案后最多 16 个来源，请减少其他引用。`,
+          `${location}.sourceIds · 计入保留的原图、后续说明和送审核定文案后最多 16 个来源，请减少其他引用。`,
         );
     }
     if (
@@ -701,6 +728,8 @@ export function presentationPageRenderInput(
                 region.kind === "chart" && region.chart.sourceId === item.id,
             ))
         );
+      if (usesOriginalProjection(slide))
+        return item.id === slide.imageSourceId || item.id === followUp;
       if (item.kind === "text") return item.id === followUp;
       if (item.kind === "data")
         return data.has(item.id) || slide.chart?.sourceId === item.id;
@@ -722,20 +751,46 @@ export function hasProtectedPresentationVisual(slide: PresentationSlide) {
   );
 }
 
+export function projectedImageEvidence(slide: PresentationSlide) {
+  if (!usesOriginalProjection(slide)) return;
+  return (
+    mainImageEvidence(slide) ??
+    slide.expression?.evidence.find(
+      (item): item is Extract<typeof item, { kind: "image" }> =>
+        item.kind === "image" && item.sourceId === slide.imageSourceId,
+    )
+  );
+}
+
 export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
   proposal: T,
   original: PresentationSlide,
 ): T {
   if (!original.imageSourceId) return proposal;
+  const retained = projectedImageEvidence(original);
+  const expression = retained
+    ? {
+        purpose: original.expression!.purpose,
+        ...proposal.expression,
+        evidence: [
+          retained,
+          ...(proposal.expression?.evidence ?? []).filter(
+            (item) =>
+              item.kind !== "image" || item.sourceId !== original.imageSourceId,
+          ),
+        ],
+      }
+    : proposal.expression;
   return {
     ...proposal,
     imageSourceId: original.imageSourceId,
     layout: original.layout,
-    ...(proposal.expression?.focus &&
-    (proposal.expression.focus.kind !== "visual" ||
-      original.layout !== "image-right")
-      ? { expression: { ...proposal.expression, focus: undefined } }
-      : {}),
+    ...(original.projectOriginal && { projectOriginal: true }),
+    expression:
+      expression?.focus &&
+      (expression.focus.kind !== "visual" || original.layout !== "image-right")
+        ? { ...expression, focus: undefined }
+        : expression,
     sourceIds: [
       ...new Set([
         ...proposal.sourceIds.filter(
@@ -744,6 +799,9 @@ export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
             proposal.expression?.evidence.some((item) => item.sourceId === id),
         ),
         original.imageSourceId,
+        ...(retained && retained.kind === "image" && retained.followUpSourceId
+          ? [retained.followUpSourceId]
+          : []),
       ]),
     ],
   };

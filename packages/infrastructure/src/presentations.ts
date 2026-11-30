@@ -6,6 +6,7 @@ import {
   layersOnNewBackground,
   needsTextureRepair,
   protectedVisualBoxes,
+  projectedImageEvidence,
   composeCreativePrompt,
   type PresentationImageInput,
   presentationDocument,
@@ -111,6 +112,7 @@ const systemMessage = `你是图一乐演示文稿 Agent。根据用户的汇报
 返回单个 JSON 对象，顶层可使用 narrative、style、slides。slides 是页面对象数组。每页必须有 title、layout、body、sourceIds，可另有 notes、originId、imageSourceId、visualPrompt、chart、expression。layout 从 cover、section、text、image-right、chart-right 中选一项。
 承担实质内容的页面可提供 expression，其中 purpose 从 explain、compare、sequence、trend、decision、orient 中选一项；evidence 每页最多 8 项，优先保留 1–3 条直接支持本页结论的证据。允许 3 种格式：{"kind":"quote","sourceId":"素材ID","quote":"原文连续摘录"}，{"kind":"cell","sourceId":"表格素材ID","row":1,"column":1}，{"kind":"image","sourceId":"内容图素材ID"}。摘录必须与原文逐字一致，包括空格和标点。表格行列从 0 起算，数据行从 1 开始。原生图表已经绑定原表和列，evidence 无需逐个罗列图表单元格。实际截图只能证明画面上可见的内容，区分手册提供的后续步骤。若截图是本页主图，图片证据应加 scope（单行，最多 50 字），写清这张图展示到哪个动作。若演示继续讲图中未展示的步骤且有文字材料可证实，在同一对象加 followUpSourceId，值为 sourceIds 中该手册或说明的素材 ID，并写 followUpScope（单行，最多 45 字），列出画面外由该材料支持的具体动作与文档类型。例如“复核、提交和审批见操作手册”。不要用“见材料”替代动作与文档类型。平台会在图注显示图示范围和后续依据。风格参考不属于证据。可在 gaps 列出最多 4 条影响结论或操作的证据缺口。
 focus 按需提供：text 页面可用 {"kind":"metrics","cells":[{"sourceId":"数据素材ID","row":1,"column":1}]}，平台直接读取原表；承担定量结论的指标页优先采用 metrics，保留单位、分母口径；也可用 {"kind":"comparison","columns":[{"label":"左","point":0},{"label":"右","point":1}]} 或 {"kind":"sequence","points":[0,1]}，索引指向 body 且必须完整使用正文各项。image-right 可用 {"kind":"visual"} 以原始内容图片作主视觉。证据和焦点来源都必须列入 sourceIds。选择足以说明结论的内容，避免相邻页重复。
+当任务需要观众在原截图上找到入口、按钮或状态，使用 image-right 并关联原图证据，设置 projectOriginal:true，正文只写简短操作说明。
 当本页关键语句涉及审批、操作时点、权限或关闭条件，且改写会改变含义，主动选出最重要的一句写入 deliveryText: {"sourceId":"已链接的文字素材ID","quote":"含关键限定的连续原文，逐字一致，单行且最多85字"}。送审材料中须保持「拟请批准」与「已经批准」的含义和口径。待批准申请避免用省略状态的「批准」「本次批准范围」作标题。
 notes 与 imageSourceId 可省略。标题最多100字，正文最多6项，每项最多240字，单页来源最多16个。正文亲和简洁，使投影可读。
 sourceIds 只允许引用当前材料提供的 id。只有 cover 和 image-right 可以包含 imageSourceId，它必须出现在 sourceIds 中并属于图片素材；image-right 必须有图。
@@ -451,11 +453,20 @@ class PresentationRepository extends PgCreationContext {
             fallbackOrigins: true,
           }),
           ...(input.preserveVisual !== false && {
-            retainedImages: selectedSlides.flatMap((slide) =>
-              slide.imageSourceId
-                ? [{ slideId: slide.id, imageId: slide.imageSourceId }]
-                : [],
-            ),
+            retainedImages: selectedSlides.flatMap((slide) => {
+              if (!slide.imageSourceId) return [];
+              const evidence = projectedImageEvidence(slide);
+              return [
+                {
+                  slideId: slide.id,
+                  imageId: slide.imageSourceId,
+                  ...(evidence && {
+                    projected: true,
+                    followUpSourceId: evidence.followUpSourceId,
+                  }),
+                },
+              ];
+            }),
           }),
           ...(target?.imageSourceId &&
             input.preserveVisual !== false && {

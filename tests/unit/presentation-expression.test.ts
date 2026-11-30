@@ -217,6 +217,66 @@ it("keeps the main screenshot's evidence scope as editable slide text", () => {
   expect(describeSlideEvidence(slide.expression, workspace.materials)).toEqual([
     "已选场地界面 · 截图展示到 Create hold 入口。 · 保存、发布和交接见值班手册。 · 后续依据：值班手册",
   ]);
+  const projection = presentationDocument.parse({
+    ...workspace,
+    slides: [
+      {
+        ...slide,
+        body: [...slide.body, "仅展示认领前状态。"],
+        projectOriginal: true,
+      },
+    ],
+  });
+  const projected = layoutPresentationSlide(
+    projection.slides[0],
+    2,
+    projection,
+  ).elements;
+  const updated = retainSlideImage(
+    {
+      title: "新版",
+      body: ["更新说明"],
+      sourceIds: [],
+      layout: "text" as const,
+    },
+    projection.slides[0],
+  );
+  expect(updated.sourceIds).toEqual([imageId, evidenceId]);
+  expect(
+    layoutPresentationSlide(
+      { ...projection.slides[0], ...updated },
+      2,
+      projection,
+    ).elements,
+  ).toContainEqual(
+    expect.objectContaining({ text: expect.stringContaining("值班手册") }),
+  );
+  const decorated = {
+    ...projection,
+    materials: [
+      ...projection.materials,
+      { ...screenshot, id: slideId, role: "header" as const },
+    ],
+  };
+  expect(
+    presentationPageRenderInput(decorated, projection.slides[0], 2).materials,
+  ).toEqual(projection.materials);
+  const pictures = projected.filter((element) => element.kind === "image");
+  expect(pictures).toHaveLength(1);
+  expect(pictures[0].sourceId).toBe(imageId);
+  expect(pictures[0].box.w).toBeGreaterThan(9.5);
+  expect(pictures[0].box.h).toBeGreaterThan(5.5);
+  expect(
+    projected.some(
+      (element) =>
+        element.kind === "text" && element.text.includes("仅展示认领前状态。"),
+    ),
+  ).toBe(true);
+  expect(
+    projected.some(
+      (element) => element.kind === "text" && element.text.includes("值班手册"),
+    ),
+  ).toBe(true);
   const forged = { ...slide, sourceIds: [imageId] };
   expect(
     presentationDocument.safeParse({ ...workspace, slides: [forged] }).success,

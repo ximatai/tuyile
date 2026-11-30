@@ -37,6 +37,7 @@ import {
   describeSlideEvidence,
   hasProtectedPresentationVisual,
   hasDeliveryEvidence,
+  usesOriginalProjection,
   repeatedPresentationValues,
   slideEvidence,
   presentationChartDrawing,
@@ -611,6 +612,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     (slide) =>
       !slide.locked &&
       !slide.fullPageSourceId &&
+      !usesOriginalProjection(slide) &&
       !visuals.data?.tasks.some(
         (task) =>
           task.presentation?.slideId === slide.id &&
@@ -758,7 +760,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 disabled={busy}
                 onClick={() => setVisual({ pages: [page], fullPage: true })}
               >
-                {page.fullPageSourceId ? "改图" : "生成视觉稿"}
+                {page.fullPageSourceId
+                  ? "改图"
+                  : usesOriginalProjection(page)
+                    ? "改为整页视觉稿"
+                    : "生成视觉稿"}
               </Button>
               <Button
                 disabled={busy || document.slides.length >= 30}
@@ -1804,7 +1810,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     ? "修复纹理底图"
                     : focused.fullPageSourceId
                       ? "改背景"
-                      : "生成视觉稿"}
+                      : usesOriginalProjection(focused)
+                        ? "改为整页视觉稿"
+                        : "生成视觉稿"}
                 </Button>
               )}
               <details open={!focused ? true : undefined}>
@@ -1912,7 +1920,38 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   />
                 )}
                 {hasDeliveryEvidence(activeSlide) && (
-                  <p>整页视觉稿会保留已关联的原始证据图。</p>
+                  <Button
+                    disabled={
+                      busy ||
+                      !!activeSlide.locked ||
+                      !!activeSlide.nativeRegions?.length ||
+                      !!activeSlide.chart
+                    }
+                    onClick={() =>
+                      change({
+                        ...document,
+                        slides: document.slides.map((item) =>
+                          item.id === activeSlide.id
+                            ? {
+                                ...item,
+                                projectOriginal:
+                                  item.projectOriginal && !item.fullPageSourceId
+                                    ? undefined
+                                    : true,
+                                fullPageSourceId: undefined,
+                                protectedVisual: undefined,
+                                nativeMetrics: undefined,
+                              }
+                            : item,
+                        ),
+                      })
+                    }
+                  >
+                    {activeSlide.projectOriginal &&
+                    !activeSlide.fullPageSourceId
+                      ? "恢复常规图文版式"
+                      : "放大原图放映"}
+                  </Button>
                 )}
                 {activeSlide.sourceIds.length ? (
                   activeSlide.sourceIds.map((id) => (
@@ -2073,7 +2112,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       ? "修复纹理底图"
                       : activeSlide.fullPageSourceId
                         ? "基于当前视觉稿改图"
-                        : "生成本页视觉稿"}
+                        : usesOriginalProjection(activeSlide)
+                          ? "改为整页视觉稿"
+                          : "生成本页视觉稿"}
                   </Button>
                   {activeSlide.fullPageSourceId && (
                     <Button

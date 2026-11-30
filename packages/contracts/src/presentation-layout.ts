@@ -9,6 +9,7 @@ import {
   deliveryMetricsBox,
   deliveryEvidenceBox,
   hasDeliveryEvidence,
+  usesOriginalProjection,
 } from "./presentation.js";
 import type {
   PresentationDocument,
@@ -218,6 +219,46 @@ export function layoutPresentationSlide(
           });
       }
     }
+    return { background: palette.light, elements };
+  }
+  if (usesOriginalProjection(slide) && slide.imageSourceId) {
+    const body = slide.body.join("\n\n");
+    const elements: SlideElement[] = [
+      {
+        kind: "text",
+        text: slide.deliveryText?.quote ?? slide.title,
+        fontSize: 25,
+        bold: true,
+        color: palette.ink,
+        box: { x: 0.3, y: 0.12, w: 12.7, h: 0.82 },
+      },
+      {
+        kind: "image",
+        sourceId: slide.imageSourceId,
+        box: {
+          x: 0.3,
+          y: 1,
+          w: body ? 9.7 : 12.73,
+          h: scopeCaption ? 5.68 : 6.18,
+        },
+      },
+    ];
+    if (body)
+      elements.push({
+        kind: "text",
+        text: body,
+        fontSize: 18,
+        color: palette.secondary,
+        box: { x: 10.2, y: 1.05, w: 2.85, h: 5.53 },
+      });
+    if (scopeCaption)
+      elements.push({
+        kind: "text",
+        text: scopeCaption,
+        fontSize: 13,
+        color: palette.secondary,
+        box: { x: 0.3, y: 6.74, w: 12.72, h: 0.65 },
+      });
     return { background: palette.light, elements };
   }
   const cover = slide.layout === "cover";
