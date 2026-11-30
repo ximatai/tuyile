@@ -85,6 +85,16 @@ export function presentationRoutes(
       ),
     ),
   );
+  app.post("/api/presentations/:id/jobs/:jobId/stage", async (c) =>
+    c.json(
+      await service.apply(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        id.parse(c.req.param("jobId")),
+        true,
+      ),
+    ),
+  );
   app.get("/api/presentations/:id/visuals", async (c) =>
     c.json({
       tasks: await service.visualJobs(

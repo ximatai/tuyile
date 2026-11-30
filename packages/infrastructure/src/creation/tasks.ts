@@ -100,7 +100,9 @@ export class PgTasksRepository extends PgCreationContext {
       )
         throw new AppError("PRESENTATION_PAGE_ASPECT", 400);
       const saved = presentationDocument.parse(target.document);
-      const slide = saved.slides.find((item) => item.id === input.slideId);
+      const slide = [...saved.slides, ...(saved.canvasPages ?? [])].find(
+        (item) => item.id === input.slideId,
+      );
       if (!slide) throw new AppError("NOT_FOUND", 404);
       if (
         input.repairTexture &&
@@ -170,7 +172,7 @@ export class PgTasksRepository extends PgCreationContext {
         )
       ).rows[0];
       const document = presentationDocument.parse(row.document);
-      const page = document.slides.find(
+      const page = [...document.slides, ...(document.canvasPages ?? [])].find(
         (item) => item.id === presentation.slideId,
       )!;
       pageVisualSnapshot = fullPageVisualState(document, page);

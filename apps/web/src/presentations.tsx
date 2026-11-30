@@ -444,6 +444,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     {
       before: PresentationSlide[];
       after: PresentationSlide[];
+      beforeCanvas: PresentationSlide[];
+      afterCanvas: PresentationSlide[];
     }[]
   >([]);
   const orderUndo = orderHistory.at(-1);
@@ -484,27 +486,80 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       if (!signal.aborted) setBusy(false);
     }
   };
+  const unconfirmedSave = useRef<typeof draft>(undefined);
+  const autoAttempt = useRef<typeof draft>(undefined);
   const save = useCallback(
     async (snapshot = draft) => {
       const current = load.data;
       if (!current) throw new Error("文稿尚未加载。");
       if (!snapshot) return current;
-      const saved = await api<PresentationSnapshot>(
-        endpoint,
-        snapshot,
-        lifetime.current!.signal,
-      );
-      state.queries.setQueryData(["presentation", id], saved);
+      const send = async (payload: NonNullable<typeof draft>) => {
+        try {
+          const result = await api<PresentationSnapshot>(
+            endpoint,
+            payload,
+            lifetime.current!.signal,
+          );
+          unconfirmedSave.current = undefined;
+          return result;
+        } catch (err) {
+          if (!(err instanceof ApiError)) unconfirmedSave.current = payload;
+          throw err;
+        }
+      };
+      const unknown = unconfirmedSave.current;
+      const prior = unknown && (await send(unknown));
+      let saved = prior;
+      if (!prior || unknown?.document !== snapshot.document) {
+        if (prior) state.queries.setQueryData(["presentation", id], prior);
+        try {
+          saved = await send(
+            prior ? { ...snapshot, revision: prior.revision } : snapshot,
+          );
+        } catch (error) {
+          if (prior)
+            setDraft((latest) => {
+              if (!latest) return latest;
+              const rebased = { ...latest, revision: prior.revision };
+              autoAttempt.current = rebased;
+              return rebased;
+            });
+          throw error;
+        }
+      }
+      state.queries.setQueryData(["presentation", id], saved!);
       setDraft((latest) =>
         latest && latest !== snapshot
-          ? { ...latest, revision: saved.revision }
+          ? { ...latest, revision: saved!.revision }
           : undefined,
       );
       setConflict(false);
-      return saved;
+      return saved!;
     },
     [api, draft, endpoint, id, load.data, state],
   );
+  useEffect(() => {
+    if (
+      !focusPage ||
+      !draft ||
+      busy ||
+      conflict ||
+      draft === autoAttempt.current
+    )
+      return;
+    const timer = window.setTimeout(() => {
+      if (
+        inFlight.current ||
+        !presentationDocument.safeParse(draft.document).success
+      )
+        return;
+      autoAttempt.current = draft;
+      void run(async () => {
+        await save(draft);
+      });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [focusPage, draft, busy, conflict, save]);
   useEffect(
     () =>
       state.registerNavigationGuard({
@@ -564,16 +619,20 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               task.outputs.some((output) => !output.deleted))),
       ),
   );
-  const availableDraft = (
-    material: PresentationDocument["materials"][number],
-  ) =>
-    material.kind === "image" &&
-    material.role === "page-draft" &&
-    !document.slides.some((s) => s.fullPageSourceId === material.id);
-  function persistOrder(slides: PresentationSlide[], undo = false) {
+  const canvasPages = document.canvasPages ?? [];
+  const allPages = [...document.slides, ...canvasPages];
+  function persistOrder(
+    slides: PresentationSlide[],
+    undo = false,
+    canvas = canvasPages,
+  ) {
     void run(async () => {
       const snapshot = {
-        document: presentationDocument.parse({ ...document!, slides }),
+        document: presentationDocument.parse({
+          ...document!,
+          slides,
+          canvasPages: canvas,
+        }),
         revision: draft?.revision ?? load.data!.revision,
       };
       setOrderHistory((history) =>
@@ -581,72 +640,148 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           ? history.slice(0, -1)
           : [
               ...history.slice(-19),
-              { before: document!.slides, after: snapshot.document.slides },
+              {
+                before: document!.slides,
+                after: snapshot.document.slides,
+                beforeCanvas: canvasPages,
+                afterCanvas: snapshot.document.canvasPages ?? [],
+              },
             ],
       );
       setInsertion(undefined);
       setDraft(snapshot);
       await save(snapshot);
+      if (active && !slides.some((s) => s.id === active)) {
+        setFocusPage(undefined);
+        setActive(undefined);
+      }
+      if (
+        target &&
+        target !== "canvas" &&
+        !slides.some((s) => s.id === target)
+      ) {
+        setTarget(undefined);
+        setInstruction("");
+        setRebuildTarget(undefined);
+        setRenderRepair(undefined);
+        setReviewSlide(false);
+        setMarked(undefined);
+      }
+      setRange((ids) => ids.filter((id) => slides.some((s) => s.id === id)));
     });
   }
+  const looseImages = document.materials.filter(
+    (m) =>
+      m.kind === "image" &&
+      m.role === "page-draft" &&
+      !allPages.some((page) => page.fullPageSourceId === m.id),
+  );
   function dropPage(source: string, before?: string) {
     if (!document || busy || source === before) return;
-    const slide = document.slides.find((s) => s.id === source);
-    const material = document.materials.find(
-      (m) => m.id === source && availableDraft(m),
-    );
-    if (!slide && (!material || document.slides.length >= 30)) return;
+    const staged = canvasPages.find((p) => p.id === source);
+    const loose = looseImages.find((m) => m.id === source);
+    const page =
+      staged ??
+      document.slides.find((p) => p.id === source) ??
+      (loose
+        ? {
+            id: crypto.randomUUID(),
+            title: loose.label.slice(0, 100),
+            layout: "text" as const,
+            body: [],
+            sourceIds: [],
+            fullPageSourceId: loose.id,
+            x: loose.x,
+            y: Math.max(-100000, loose.y - 224),
+          }
+        : undefined);
+    if (!page || ((staged || loose) && document.slides.length >= 30)) return;
     const slides = document.slides.filter((s) => s.id !== source);
     const index = before
       ? slides.findIndex((s) => s.id === before)
       : slides.length;
     if (index < 0) return;
-    const page: PresentationSlide = slide ?? {
-      id: crypto.randomUUID(),
-      title: material!.label.slice(0, 100),
-      layout: "text",
-      body: [],
-      sourceIds: [],
-      fullPageSourceId: material!.id,
-      x: material!.x,
-      y: Math.max(-100000, material!.y - 224),
-    };
     slides.splice(index, 0, page);
     if (slides.every((s, i) => document.slides[i]?.id === s.id)) return;
-    persistOrder(slides);
+    persistOrder(
+      slides,
+      false,
+      staged ? canvasPages.filter((p) => p.id !== source) : canvasPages,
+    );
   }
   const nodes: Node[] = [
-    ...document.materials.map((material) => ({
-      id: material.id,
-      position: { x: material.x, y: material.y },
-      style: { width: 240 },
+    ...document.materials
+      .filter((m) => m.kind !== "image" || m.role !== "page-draft")
+      .map((material) => ({
+        id: material.id,
+        position: { x: material.x, y: material.y },
+        style: { width: 240 },
+        data: {
+          label: (
+            <div className="presentation-material">
+              <strong>{material.label}</strong>
+              {material.kind === "image" ? (
+                <img
+                  src={imageUrl(material.assetId)}
+                  alt=""
+                  draggable={false}
+                />
+              ) : material.kind === "text" ? (
+                <p>{material.text}</p>
+              ) : (
+                <p>
+                  {material.rows.length - 1} 行 · {material.rows[0].join("、")}
+                </p>
+              )}
+            </div>
+          ),
+        },
+      })),
+    ...canvasPages.map((page) => ({
+      id: page.id,
+      position: { x: page.x, y: page.y },
+      style: { width: 288 },
       data: {
         label: (
-          <div className="presentation-material">
-            <strong>{material.label}</strong>
-            {availableDraft(material) && (
+          <div className="presentation-canvas-page">
+            <strong>{page.title}</strong>
+            <SlidePreview
+              slide={page}
+              page={1}
+              materials={document.materials}
+              style={document.style}
+            />
+            <div className="presentation-actions nodrag">
               <Button
-                className="nodrag"
-                draggable={!busy}
+                disabled={busy}
+                onClick={() => setVisual({ pages: [page], fullPage: true })}
+              >
+                {page.fullPageSourceId ? "改图" : "生成视觉稿"}
+              </Button>
+              <Button
                 disabled={busy || document.slides.length >= 30}
+                draggable={!busy}
                 onDragStart={(e) => {
-                  e.dataTransfer.setData(pageDragType, material.id);
-                  e.dataTransfer.effectAllowed = "copyMove";
+                  e.dataTransfer.setData(pageDragType, page.id);
+                  e.dataTransfer.effectAllowed = "move";
                 }}
-                onClick={() => setInsertion(material.id)}
+                onClick={() => setInsertion(page.id)}
               >
                 加入整稿…
               </Button>
-            )}
-            {material.kind === "image" ? (
-              <img src={imageUrl(material.assetId)} alt="" draggable={false} />
-            ) : material.kind === "text" ? (
-              <p>{material.text}</p>
-            ) : (
-              <p>
-                {material.rows.length - 1} 行 · {material.rows[0].join("、")}
-              </p>
-            )}
+              <Button
+                disabled={busy}
+                onClick={async () => {
+                  if (await confirm(`移除画布页面稿「${page.title}」？`))
+                    change({
+                      ...document,
+                      canvasPages: canvasPages.filter((s) => s.id !== page.id),
+                    });
+                }}
+              >
+                移除
+              </Button>
+            </div>
           </div>
         ),
       },
@@ -674,13 +809,15 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     })),
   ];
   const edges: Edge[] =
-    activeSlide?.sourceIds.map((source) => ({
-      id: `${source}-${activeSlide.id}`,
-      source,
-      target: activeSlide.id,
-      selectable: false,
-      style: { stroke: "#5788af", strokeWidth: 1.6 },
-    })) ?? [];
+    allPages
+      .find((s) => s.id === active)
+      ?.sourceIds.map((source) => ({
+        id: `${source}-${active}`,
+        source,
+        target: active!,
+        selectable: false,
+        style: { stroke: "#5788af", strokeWidth: 1.6 },
+      })) ?? [];
   const movePage = (slideId: string, delta: number) => {
     const index = document.slides.findIndex((slide) => slide.id === slideId);
     const slides = [...document.slides];
@@ -984,6 +1121,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   lifetime.current!.signal,
                 );
                 state.queries.setQueryData(["presentation", id], latest);
+                unconfirmedSave.current = undefined;
                 setDraft(undefined);
                 setTarget(undefined);
                 setRange([]);
@@ -1116,6 +1254,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   void run(async () => {
                     if (file.size > 20 * 1024 * 1024)
                       throw new ApiError("INVALID_IMAGE");
+                    if (canvasPages.length >= 30)
+                      throw new Error("画布最多保留 30 份独立页稿。");
                     const bitmap = await createImageBitmap(file);
                     const aspect = bitmap.width / bitmap.height;
                     bitmap.close();
@@ -1126,12 +1266,40 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       file,
                       lifetime.current!.signal,
                     );
-                    addMaterial({
-                      kind: "image",
-                      role: "page-draft",
-                      assetId: asset.id,
-                      label: file.name.slice(0, 100),
-                    });
+                    const label = file.name.slice(0, 100),
+                      source = crypto.randomUUID(),
+                      index = canvasPages.length;
+                    const page: PresentationSlide = {
+                      id: crypto.randomUUID(),
+                      title: label,
+                      fullPageSourceId: source,
+                      x: 400 + (index % 4) * 320,
+                      y: 540 + Math.floor(index / 4) * 240,
+                      body: [],
+                      sourceIds: [],
+                      layout: "text",
+                    };
+                    const snapshot = {
+                      revision: draft?.revision ?? load.data.revision,
+                      document: {
+                        ...document,
+                        materials: [
+                          ...document.materials,
+                          {
+                            id: source,
+                            assetId: asset.id,
+                            label,
+                            kind: "image" as const,
+                            role: "page-draft" as const,
+                            x: page.x,
+                            y: page.y,
+                          },
+                        ],
+                        canvasPages: [...canvasPages, page],
+                      },
+                    };
+                    setDraft(snapshot);
+                    await save(snapshot);
                   });
                   return false;
                 }}
@@ -1158,6 +1326,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   (item) => item.id === node.id,
                 );
                 if (!slide) {
+                  if (canvasPages.some((s) => s.id === node.id))
+                    setActive(node.id);
                   if (
                     document.materials.some(
                       (item) => item.id === node.id && item.kind === "data",
@@ -1209,6 +1379,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       ...content,
                       materials: content.materials.map(update),
                       slides: content.slides.map(update),
+                      canvasPages: content.canvasPages?.map(update),
                     },
                     revision: current?.revision ?? load.data.revision,
                   };
@@ -1240,8 +1411,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             />
           )}
           {document.materials.length > 0 && (
-            <details open={focused ? undefined : true}>
-              <summary>本轮引用材料</summary>
+            <details open={!focused && !allPages.length ? true : undefined}>
+              <summary>本轮引用材料 · {selectedSources.length}</summary>
               <fieldset>
                 {document.materials.map((item) => (
                   <div key={item.id} className="presentation-material-choice">
@@ -1278,7 +1449,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                           label: roleLabels[value],
                           disabled:
                             value !== "content" &&
-                            document.slides.some(
+                            allPages.some(
                               (slide) =>
                                 slide.imageSourceId === item.id ||
                                 slide.expression?.evidence.some(
@@ -1305,11 +1476,19 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                         }
                       />
                     )}
+                    {looseImages.some((m) => m.id === item.id) && (
+                      <Button
+                        disabled={busy || document.slides.length >= 30}
+                        onClick={() => setInsertion(item.id)}
+                      >
+                        用此底图加入整稿…
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       disabled={
                         busy ||
-                        document.slides.some(
+                        allPages.some(
                           (slide) =>
                             slide.sourceIds.includes(item.id) ||
                             slide.fullPageSourceId === item.id,
@@ -1347,6 +1526,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               aria-label="修改范围"
               options={[
                 { value: "all", label: "整份演示文稿" },
+                { value: "canvas", label: "独立画布页稿" },
                 ...document.slides.map((slide, index) => ({
                   value: slide.id,
                   label: `${index + 1}. ${slide.title}`,
@@ -1359,7 +1539,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               }}
             />
           )}
-          {!focused && document.slides.length > 1 && (
+          {!focused && target !== "canvas" && document.slides.length > 1 && (
             <Select
               mode="multiple"
               aria-label="跨页修改范围"
@@ -1377,7 +1557,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               }}
             />
           )}
-          {!focused?.fullPageSourceId &&
+          {target !== "canvas" &&
+            !focused?.fullPageSourceId &&
             !rebuildTarget &&
             (target || range.length > 0) && (
               <Checkbox
@@ -1388,7 +1569,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                 保留所选页面已采用的配图
               </Checkbox>
             )}
-          {target && !focused?.fullPageSourceId && (
+          {target && target !== "canvas" && !focused?.fullPageSourceId && (
             <Checkbox
               disabled={busy}
               checked={reviewSlide}
@@ -1466,8 +1647,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   revision: current.revision,
                   instruction: instruction.trim(),
                   materialIds: selectedSources,
-                  slideId:
-                    target ?? (range.length === 1 ? range[0] : undefined),
+                  ...(target === "canvas"
+                    ? { canvasOnly: true }
+                    : {
+                        slideId:
+                          target ?? (range.length === 1 ? range[0] : undefined),
+                      }),
                   ...(range.length > 1 && { slideIds: range }),
                   ...(focused &&
                     marked &&
@@ -1475,6 +1660,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     target === focused.id && { selection: marked }),
                   ...(vision && { vision: true }),
                   ...(target &&
+                    target !== "canvas" &&
                     (reviewSlide || focusedRegionEdit) && {
                       reviewSlide: true,
                     }),
@@ -1517,13 +1703,15 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               })
             }
           >
-            {rebuildTarget?.mode === "check"
-              ? "请 Agent 核对本页"
-              : range.length > 1
-                ? "请 Agent 修改选中页面"
-                : target || range.length
-                  ? "请 Agent 修改本页"
-                  : "请 Agent 编排整稿"}
+            {target === "canvas"
+              ? "生成画布页稿方案"
+              : rebuildTarget?.mode === "check"
+                ? "请 Agent 核对本页"
+                : range.length > 1
+                  ? "请 Agent 修改选中页面"
+                  : target || range.length
+                    ? "请 Agent 修改本页"
+                    : "请 Agent 编排整稿"}
           </Button>
           {jobs.error && <Alert type="error" title={errorText(jobs.error)} />}
           {jobs.data?.jobs
@@ -1582,312 +1770,356 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             ))}
           {activeSlide && (
             <section className="presentation-selected">
-              {!focused && <h3>{activeSlide.title}</h3>}
-              {activeSlide.expression && (
-                <details>
-                  <summary>页面证据与资料缺口</summary>
-                  <ul>
-                    {describeSlideEvidence(
-                      activeSlide.expression,
-                      document.materials,
-                    ).map((item, index) => (
-                      <li key={index}>{item}</li>
-                    ))}
-                    {activeSlide.expression.gaps?.map((gap, index) => (
-                      <li key={`gap-${index}`}>待确认 · {gap}</li>
-                    ))}
-                  </ul>
-                </details>
+              {focused && (
+                <Button
+                  disabled={busy || focused.locked}
+                  onClick={() =>
+                    setVisual({ pages: [focused], fullPage: true })
+                  }
+                >
+                  {focused.nativeRegions?.some(needsTextureRepair)
+                    ? "修复纹理底图"
+                    : focused.fullPageSourceId
+                      ? "改背景"
+                      : "生成视觉稿"}
+                </Button>
               )}
-              <Checkbox
-                checked={!!activeSlide.locked}
-                disabled={busy}
-                onChange={(event) => {
-                  if (event.target.checked) {
-                    setRange((ids) =>
-                      ids.filter((id) => id !== activeSlide.id),
-                    );
-                    if (activeSlide.id === target) setTarget(undefined);
-                  }
-                  change({
-                    ...document,
-                    slides: document.slides.map((item) =>
-                      item.id === activeSlide.id
-                        ? { ...item, locked: event.target.checked }
-                        : item,
-                    ),
-                  });
-                }}
-              >
-                锁定本页
-              </Checkbox>
-              {(activeSlide.deliveryText ||
-                activeSlide.expression?.evidence.some(
-                  (item) =>
-                    item.kind === "quote" &&
-                    item.quote.length <= 85 &&
-                    !/[\r\n]/u.test(item.quote),
-                )) && (
-                <Select
-                  aria-label="送审核定文案"
-                  allowClear
-                  placeholder="选择送审核定文案"
-                  disabled={busy || activeSlide.locked}
-                  value={
-                    activeSlide.deliveryText
-                      ? JSON.stringify(activeSlide.deliveryText)
-                      : undefined
-                  }
-                  options={[
-                    ...new Map(
-                      [
-                        ...(activeSlide.deliveryText
-                          ? [activeSlide.deliveryText]
-                          : []),
-                        ...(activeSlide.expression?.evidence.flatMap((item) =>
-                          item.kind === "quote" &&
-                          item.quote.length <= 85 &&
-                          !/[\r\n]/u.test(item.quote)
-                            ? [{ sourceId: item.sourceId, quote: item.quote }]
-                            : [],
-                        ) ?? []),
-                      ].map((item) => [
-                        JSON.stringify(item),
-                        { label: item.quote, value: JSON.stringify(item) },
-                      ]),
-                    ).values(),
-                  ]}
-                  onChange={(value) =>
+              <details open={!focused ? true : undefined}>
+                <summary hidden={!focused}>页面设置</summary>
+                {!focused && <h3>{activeSlide.title}</h3>}
+                {activeSlide.expression && (
+                  <details>
+                    <summary>页面证据与资料缺口</summary>
+                    <ul>
+                      {describeSlideEvidence(
+                        activeSlide.expression,
+                        document.materials,
+                      ).map((item, index) => (
+                        <li key={index}>{item}</li>
+                      ))}
+                      {activeSlide.expression.gaps?.map((gap, index) => (
+                        <li key={`gap-${index}`}>待确认 · {gap}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                <Checkbox
+                  checked={!!activeSlide.locked}
+                  disabled={busy}
+                  onChange={(event) => {
+                    if (event.target.checked) {
+                      setRange((ids) =>
+                        ids.filter((id) => id !== activeSlide.id),
+                      );
+                      if (activeSlide.id === target) setTarget(undefined);
+                    }
                     change({
                       ...document,
                       slides: document.slides.map((item) =>
                         item.id === activeSlide.id
-                          ? {
-                              ...item,
-                              deliveryText: value
-                                ? JSON.parse(value)
-                                : undefined,
-                              protectedVisual: undefined,
-                              fullPageSourceId: undefined,
-                              nativeRegions: undefined,
-                            }
+                          ? { ...item, locked: event.target.checked }
                           : item,
                       ),
-                    })
-                  }
-                />
-              )}
-              {hasDeliveryEvidence(activeSlide) && (
-                <p>整页视觉稿会保留已关联的原始证据图。</p>
-              )}
-              {activeSlide.sourceIds.length ? (
-                activeSlide.sourceIds.map((id) => (
-                  <div key={id} className="presentation-material-choice">
-                    <span>
-                      {document.materials.find((item) => item.id === id)?.label}
-                    </span>
-                    <Button
-                      type="button"
-                      disabled={
-                        busy ||
-                        !!activeSlide.locked ||
-                        activeSlide.deliveryText?.sourceId === id ||
-                        (activeSlide.protectedVisual &&
-                          hasDeliveryEvidence(activeSlide) &&
-                          id === activeSlide.imageSourceId)
-                      }
-                      onClick={() =>
-                        change({
-                          ...document,
-                          slides: document.slides.map((slide) =>
-                            slide.id === activeSlide.id
-                              ? {
-                                  ...slide,
-                                  ...(slide.expression && {
-                                    expression: {
-                                      ...slide.expression,
-                                      evidence: slide.expression.evidence
-                                        .filter((item) => item.sourceId !== id)
-                                        .map((item) =>
-                                          item.kind === "image" &&
-                                          item.followUpSourceId === id
-                                            ? {
-                                                ...item,
-                                                followUpSourceId: undefined,
-                                                followUpScope: undefined,
-                                              }
-                                            : item,
-                                        ),
-                                      ...((slide.imageSourceId === id ||
-                                        (slide.expression.focus?.kind ===
-                                          "metrics" &&
-                                          slide.expression.focus.cells.some(
-                                            (cell) => cell.sourceId === id,
-                                          ))) && { focus: undefined }),
-                                    },
-                                  }),
-                                  sourceIds: slide.sourceIds.filter(
-                                    (sourceId) => sourceId !== id,
-                                  ),
-                                  ...(slide.nativeRegions && {
-                                    nativeRegions: slide.nativeRegions.some(
-                                      (region) =>
-                                        region.kind === "text" ||
-                                        region.chart.sourceId !== id,
-                                    )
-                                      ? slide.nativeRegions.filter(
-                                          (region) =>
-                                            region.kind === "text" ||
-                                            region.chart.sourceId !== id,
-                                        )
-                                      : undefined,
-                                  }),
-                                  ...(slide.chart?.sourceId === id && {
-                                    chart: undefined,
-                                    layout: "text" as const,
-                                  }),
-                                  ...(slide.imageSourceId === id && {
-                                    imageSourceId: undefined,
-                                    layout:
-                                      slide.layout === "image-right"
-                                        ? "text"
-                                        : slide.layout,
-                                  }),
-                                }
-                              : slide,
-                          ),
-                        })
-                      }
-                    >
-                      解除本页引用
-                    </Button>
-                  </div>
-                ))
-              ) : (
-                <p>本页未引用画布材料</p>
-              )}
-              <div className="presentation-actions">
-                <Button
-                  type="button"
-                  disabled={busy || document.slides[0]?.id === activeSlide.id}
-                  onClick={() => movePage(activeSlide.id, -1)}
-                >
-                  前移一页
-                </Button>
-                <Button
-                  type="button"
-                  disabled={
-                    busy || document.slides.at(-1)?.id === activeSlide.id
-                  }
-                  onClick={() => movePage(activeSlide.id, 1)}
-                >
-                  后移一页
-                </Button>
-                <Button
-                  type="button"
-                  disabled={busy || !!activeSlide.locked}
-                  onClick={() => {
-                    if (activeSlide.nativeRegions?.length) {
-                      prepareRebuild(activeSlide, "regions");
-                      return;
-                    }
-                    setRange([]);
-                    setTarget(activeSlide.id);
-                    window.document
-                      .getElementById("presentation-instruction")
-                      ?.focus();
-                  }}
-                >
-                  交给 Agent 改
-                </Button>
-                <Button
-                  type="button"
-                  disabled={
-                    busy ||
-                    activeSlide.locked ||
-                    !!activeSlide.nativeRegions?.length ||
-                    !!activeSlide.chart ||
-                    hasProtectedPresentationVisual(activeSlide)
-                  }
-                  title={
-                    hasProtectedPresentationVisual(activeSlide)
-                      ? "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。"
-                      : undefined
-                  }
-                  onClick={() => setVisual({ pages: [activeSlide] })}
-                >
-                  生成本页配图
-                </Button>
-
-                <Button
-                  disabled={busy || activeSlide.locked}
-                  onClick={() =>
-                    setVisual({ pages: [activeSlide], fullPage: true })
-                  }
-                >
-                  {activeSlide.nativeRegions?.some(needsTextureRepair)
-                    ? "修复纹理底图"
-                    : activeSlide.fullPageSourceId
-                      ? "基于当前视觉稿改图"
-                      : "生成本页视觉稿"}
-                </Button>
-                {activeSlide.fullPageSourceId && (
-                  <Button
-                    disabled={busy || activeSlide.locked}
-                    onClick={() => prepareRebuild(activeSlide, "check")}
-                  >
-                    核对本页视觉稿
-                  </Button>
-                )}
-                {activeSlide.fullPageSourceId && (
-                  <Button
-                    disabled={busy || activeSlide.locked}
-                    onClick={() => prepareRebuild(activeSlide, "page")}
-                  >
-                    转为可编辑页面
-                  </Button>
-                )}
-                {activeSlide.fullPageSourceId && (
-                  <Button
-                    disabled={busy || activeSlide.locked}
-                    onClick={() => prepareRebuild(activeSlide, "regions")}
-                  >
-                    局部转为可编辑
-                  </Button>
-                )}
-
-                {!focused && !!activeSlide.nativeRegions?.length && (
-                  <Button
-                    disabled={busy || activeSlide.locked}
-                    onClick={() => setLayerEditor(true)}
-                  >
-                    编排本页图层
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  disabled={busy || !!activeSlide.locked}
-                  onClick={async () => {
-                    if (
-                      !(await confirm(`移除放映页面「${activeSlide.title}」？`))
-                    )
-                      return;
-                    change({
-                      ...document,
-                      slides: document.slides.filter(
-                        (slide) => slide.id !== activeSlide.id,
-                      ),
                     });
-                    setActive(undefined);
-                    if (target === activeSlide.id) setTarget(undefined);
-                    setRange((ids) =>
-                      ids.filter((id) => id !== activeSlide.id),
-                    );
                   }}
                 >
-                  移除页面
-                </Button>
-              </div>
+                  锁定本页
+                </Checkbox>
+                {(activeSlide.deliveryText ||
+                  activeSlide.expression?.evidence.some(
+                    (item) =>
+                      item.kind === "quote" &&
+                      item.quote.length <= 85 &&
+                      !/[\r\n]/u.test(item.quote),
+                  )) && (
+                  <Select
+                    aria-label="送审核定文案"
+                    allowClear
+                    placeholder="选择送审核定文案"
+                    disabled={busy || activeSlide.locked}
+                    value={
+                      activeSlide.deliveryText
+                        ? JSON.stringify(activeSlide.deliveryText)
+                        : undefined
+                    }
+                    options={[
+                      ...new Map(
+                        [
+                          ...(activeSlide.deliveryText
+                            ? [activeSlide.deliveryText]
+                            : []),
+                          ...(activeSlide.expression?.evidence.flatMap(
+                            (item) =>
+                              item.kind === "quote" &&
+                              item.quote.length <= 85 &&
+                              !/[\r\n]/u.test(item.quote)
+                                ? [
+                                    {
+                                      sourceId: item.sourceId,
+                                      quote: item.quote,
+                                    },
+                                  ]
+                                : [],
+                          ) ?? []),
+                        ].map((item) => [
+                          JSON.stringify(item),
+                          { label: item.quote, value: JSON.stringify(item) },
+                        ]),
+                      ).values(),
+                    ]}
+                    onChange={(value) =>
+                      change({
+                        ...document,
+                        slides: document.slides.map((item) =>
+                          item.id === activeSlide.id
+                            ? {
+                                ...item,
+                                deliveryText: value
+                                  ? JSON.parse(value)
+                                  : undefined,
+                                protectedVisual: undefined,
+                                fullPageSourceId: undefined,
+                                nativeRegions: undefined,
+                              }
+                            : item,
+                        ),
+                      })
+                    }
+                  />
+                )}
+                {hasDeliveryEvidence(activeSlide) && (
+                  <p>整页视觉稿会保留已关联的原始证据图。</p>
+                )}
+                {activeSlide.sourceIds.length ? (
+                  activeSlide.sourceIds.map((id) => (
+                    <div key={id} className="presentation-material-choice">
+                      <span>
+                        {
+                          document.materials.find((item) => item.id === id)
+                            ?.label
+                        }
+                      </span>
+                      <Button
+                        type="button"
+                        disabled={
+                          busy ||
+                          !!activeSlide.locked ||
+                          activeSlide.deliveryText?.sourceId === id ||
+                          (activeSlide.protectedVisual &&
+                            hasDeliveryEvidence(activeSlide) &&
+                            id === activeSlide.imageSourceId)
+                        }
+                        onClick={() =>
+                          change({
+                            ...document,
+                            slides: document.slides.map((slide) =>
+                              slide.id === activeSlide.id
+                                ? {
+                                    ...slide,
+                                    ...(slide.expression && {
+                                      expression: {
+                                        ...slide.expression,
+                                        evidence: slide.expression.evidence
+                                          .filter(
+                                            (item) => item.sourceId !== id,
+                                          )
+                                          .map((item) =>
+                                            item.kind === "image" &&
+                                            item.followUpSourceId === id
+                                              ? {
+                                                  ...item,
+                                                  followUpSourceId: undefined,
+                                                  followUpScope: undefined,
+                                                }
+                                              : item,
+                                          ),
+                                        ...((slide.imageSourceId === id ||
+                                          (slide.expression.focus?.kind ===
+                                            "metrics" &&
+                                            slide.expression.focus.cells.some(
+                                              (cell) => cell.sourceId === id,
+                                            ))) && { focus: undefined }),
+                                      },
+                                    }),
+                                    sourceIds: slide.sourceIds.filter(
+                                      (sourceId) => sourceId !== id,
+                                    ),
+                                    ...(slide.nativeRegions && {
+                                      nativeRegions: slide.nativeRegions.some(
+                                        (region) =>
+                                          region.kind === "text" ||
+                                          region.chart.sourceId !== id,
+                                      )
+                                        ? slide.nativeRegions.filter(
+                                            (region) =>
+                                              region.kind === "text" ||
+                                              region.chart.sourceId !== id,
+                                          )
+                                        : undefined,
+                                    }),
+                                    ...(slide.chart?.sourceId === id && {
+                                      chart: undefined,
+                                      layout: "text" as const,
+                                    }),
+                                    ...(slide.imageSourceId === id && {
+                                      imageSourceId: undefined,
+                                      layout:
+                                        slide.layout === "image-right"
+                                          ? "text"
+                                          : slide.layout,
+                                    }),
+                                  }
+                                : slide,
+                            ),
+                          })
+                        }
+                      >
+                        解除本页引用
+                      </Button>
+                    </div>
+                  ))
+                ) : (
+                  <p>本页未引用画布材料</p>
+                )}
+                <div className="presentation-actions">
+                  <Button
+                    type="button"
+                    disabled={busy || document.slides[0]?.id === activeSlide.id}
+                    onClick={() => movePage(activeSlide.id, -1)}
+                  >
+                    前移一页
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={
+                      busy || document.slides.at(-1)?.id === activeSlide.id
+                    }
+                    onClick={() => movePage(activeSlide.id, 1)}
+                  >
+                    后移一页
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={busy || !!activeSlide.locked}
+                    onClick={() => {
+                      if (activeSlide.nativeRegions?.length) {
+                        prepareRebuild(activeSlide, "regions");
+                        return;
+                      }
+                      setRange([]);
+                      setTarget(activeSlide.id);
+                      window.document
+                        .getElementById("presentation-instruction")
+                        ?.focus();
+                    }}
+                  >
+                    交给 Agent 改
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={
+                      busy ||
+                      activeSlide.locked ||
+                      !!activeSlide.nativeRegions?.length ||
+                      !!activeSlide.chart ||
+                      hasProtectedPresentationVisual(activeSlide)
+                    }
+                    title={
+                      hasProtectedPresentationVisual(activeSlide)
+                        ? "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。"
+                        : undefined
+                    }
+                    onClick={() => setVisual({ pages: [activeSlide] })}
+                  >
+                    生成本页配图
+                  </Button>
+
+                  <Button
+                    disabled={busy || activeSlide.locked}
+                    onClick={() =>
+                      setVisual({ pages: [activeSlide], fullPage: true })
+                    }
+                  >
+                    {activeSlide.nativeRegions?.some(needsTextureRepair)
+                      ? "修复纹理底图"
+                      : activeSlide.fullPageSourceId
+                        ? "基于当前视觉稿改图"
+                        : "生成本页视觉稿"}
+                  </Button>
+                  {activeSlide.fullPageSourceId && (
+                    <Button
+                      disabled={busy || activeSlide.locked}
+                      onClick={() => prepareRebuild(activeSlide, "check")}
+                    >
+                      核对本页视觉稿
+                    </Button>
+                  )}
+                  {activeSlide.fullPageSourceId && (
+                    <Button
+                      disabled={busy || activeSlide.locked}
+                      onClick={() => prepareRebuild(activeSlide, "page")}
+                    >
+                      转为可编辑页面
+                    </Button>
+                  )}
+                  {activeSlide.fullPageSourceId && (
+                    <Button
+                      disabled={busy || activeSlide.locked}
+                      onClick={() => prepareRebuild(activeSlide, "regions")}
+                    >
+                      局部转为可编辑
+                    </Button>
+                  )}
+
+                  {!focused && !!activeSlide.nativeRegions?.length && (
+                    <Button
+                      disabled={busy || activeSlide.locked}
+                      onClick={() => setLayerEditor(true)}
+                    >
+                      编排本页图层
+                    </Button>
+                  )}
+                  <Button
+                    disabled={
+                      busy || activeSlide.locked || canvasPages.length >= 30
+                    }
+                    onClick={() => {
+                      persistOrder(
+                        document.slides.filter((p) => p.id !== activeSlide.id),
+                        false,
+                        [...canvasPages, activeSlide],
+                      );
+                    }}
+                  >
+                    移回画布
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={busy || !!activeSlide.locked}
+                    onClick={async () => {
+                      if (
+                        !(await confirm(
+                          `移除放映页面「${activeSlide.title}」？`,
+                        ))
+                      )
+                        return;
+                      change({
+                        ...document,
+                        slides: document.slides.filter(
+                          (slide) => slide.id !== activeSlide.id,
+                        ),
+                      });
+                      setActive(undefined);
+                      if (target === activeSlide.id) setTarget(undefined);
+                      setRange((ids) =>
+                        ids.filter((id) => id !== activeSlide.id),
+                      );
+                    }}
+                  >
+                    移除页面
+                  </Button>
+                </div>
+              </details>
             </section>
           )}
           {visuals.error && (
@@ -1902,7 +2134,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     !focused || task.presentation?.slideId === focused.id,
                 )
                 .map((task) => {
-                  const page = document.slides.find(
+                  const page = allPages.find(
                     (slide) => slide.id === task.presentation?.slideId,
                   );
                   const fullPage =
@@ -1963,7 +2195,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                               protectedVisual:
                                 task.presentation?.deliveryProtection,
                             }}
-                            page={document.slides.indexOf(page) + 1}
+                            page={Math.max(
+                              1,
+                              document.slides.indexOf(page) + 1,
+                            )}
                             materials={[
                               ...document.materials,
                               {
@@ -1994,7 +2229,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                               fullPageSourceId: undefined,
                               protectedVisual: undefined,
                             }}
-                            page={document.slides.indexOf(page) + 1}
+                            page={Math.max(
+                              1,
+                              document.slides.indexOf(page) + 1,
+                            )}
                             materials={document.materials}
                             style={document.style}
                           />
@@ -2123,8 +2361,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         onCancel={() => setInsertion(undefined)}
         onUndo={
           orderUndo &&
-          JSON.stringify(orderUndo.after) === JSON.stringify(document.slides)
-            ? () => persistOrder(orderUndo.before, true)
+          JSON.stringify(orderUndo.after) === JSON.stringify(document.slides) &&
+          JSON.stringify(orderUndo.afterCanvas) === JSON.stringify(canvasPages)
+            ? () => persistOrder(orderUndo.before, true, orderUndo.beforeCanvas)
             : undefined
         }
       />
@@ -2602,35 +2841,64 @@ ${details}`,
         footer={
           candidate?.appliedRevision === null &&
           candidate.rebuildVisual !== "check" ? (
-            <Button
-              className="primary"
-              disabled={
-                busy || !!draft || candidate.revision !== load.data.revision
-              }
-              onClick={async () => {
-                if (
-                  !candidate.slideId &&
-                  !candidate.scope &&
-                  document.slides.length &&
-                  !(await confirm(
-                    "当前放映页面将由这份方案替换，画布素材会保留。",
-                  ))
-                )
-                  return;
-                void run(async () => {
-                  const saved = await api<PresentationSnapshot>(
-                    `${endpoint}/jobs/${candidate.id}/apply`,
-                    {},
-                    lifetime.current!.signal,
-                  );
-                  state.queries.setQueryData(["presentation", id], saved);
-                  setCandidate(undefined);
-                  await jobs.refetch();
-                });
-              }}
-            >
-              采用方案
-            </Button>
+            <>
+              {!candidate.scope && !candidate.slideId && (
+                <Button
+                  disabled={
+                    busy ||
+                    !!draft ||
+                    candidate.revision !== load.data.revision ||
+                    canvasPages.length + (candidate.draft?.slides.length ?? 0) >
+                      30
+                  }
+                  onClick={() =>
+                    void run(async () => {
+                      const saved = await api<PresentationSnapshot>(
+                        `${endpoint}/jobs/${candidate.id}/stage`,
+                        {},
+                        lifetime.current!.signal,
+                      );
+                      state.queries.setQueryData(["presentation", id], saved);
+                      setCandidate(undefined);
+                      await jobs.refetch();
+                    })
+                  }
+                >
+                  作为独立页稿放到画布
+                </Button>
+              )}
+              {!candidate.canvasOnly && (
+                <Button
+                  className="primary"
+                  disabled={
+                    busy || !!draft || candidate.revision !== load.data.revision
+                  }
+                  onClick={async () => {
+                    if (
+                      !candidate.slideId &&
+                      !candidate.scope &&
+                      document.slides.length &&
+                      !(await confirm(
+                        "当前放映页面将由这份方案替换，画布素材会保留。",
+                      ))
+                    )
+                      return;
+                    void run(async () => {
+                      const saved = await api<PresentationSnapshot>(
+                        `${endpoint}/jobs/${candidate.id}/apply`,
+                        {},
+                        lifetime.current!.signal,
+                      );
+                      state.queries.setQueryData(["presentation", id], saved);
+                      setCandidate(undefined);
+                      await jobs.refetch();
+                    });
+                  }}
+                >
+                  采用方案
+                </Button>
+              )}
+            </>
           ) : null
         }
       >
@@ -2725,14 +2993,16 @@ ${details}`,
               )}
             </section>
           )}
-        {proposed && candidate?.rebuildVisual !== "check" && (
-          <p>
-            采用后的放映顺序：
-            {proposed.slides
-              .map((slide, index) => `${index + 1}. ${slide.title}`)
-              .join(" · ")}
-          </p>
-        )}
+        {proposed &&
+          !candidate?.canvasOnly &&
+          candidate?.rebuildVisual !== "check" && (
+            <p>
+              采用后的放映顺序：
+              {proposed.slides
+                .map((slide, index) => `${index + 1}. ${slide.title}`)
+                .join(" · ")}
+            </p>
+          )}
         {candidate?.rebuildVisual !== "check" &&
           visibleCandidate?.map(({ slide, index }) => (
             <section key={slide.id} className="presentation-candidate">

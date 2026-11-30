@@ -33,6 +33,8 @@ const messages: Record<string, string> = {
   PRESENTATION_LAYERED_VISUAL: "此页已有独立图层，请用整页改图更新底图。",
   PRESENTATION_TEXTURE_REVIEW:
     "本页有待修复的纹理文字，请使用修复纹理底图，并核对原字已清除。",
+  PRESENTATION_CANVAS_FULL: "画布最多保留 30 份独立页稿。",
+  PRESENTATION_ALREADY_ADOPTED: "该方案已在另一处采用，请刷新查看。",
   PRESENTATION_PAGE_STALE:
     "标题、正文、数据或参考已更改。请为当前页面重新生成视觉稿。",
   PRESENTATION_PAGE_OUTPUT_ASPECT:

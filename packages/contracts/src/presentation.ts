@@ -223,8 +223,10 @@ export const presentationDocument = z
     style: style.optional(),
     materials: z.array(presentationMaterial).max(80),
     slides: z.array(presentationSlide).max(30),
+    canvasPages: z.array(presentationSlide).max(30).optional(),
   })
-  .superRefine(({ materials, slides }, ctx) => {
+  .superRefine(({ materials, slides: ordered, canvasPages }, ctx) => {
+    const slides = [...ordered, ...(canvasPages ?? [])];
     const sources = new Map(
       materials.map((material) => [material.id, material]),
     );
@@ -350,6 +352,7 @@ export const savePresentationInput = z.object({
   document: presentationDocument,
 });
 export const presentationAgentInput = z.object({
+  canvasOnly: z.literal(true).optional(),
   revision: savePresentationInput.shape.revision,
   requestKey: z.uuid(),
   instruction: plainText(4000),
@@ -381,6 +384,7 @@ export interface PresentationSnapshot extends PresentationSummary {
   document: PresentationDocument;
 }
 export interface PresentationJob {
+  canvasOnly?: true;
   id: string;
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
   revision: number;
@@ -518,9 +522,17 @@ export function presentationDraftProblems(
       );
     if (context.rebuildVisual === "regions" && slide.nativeRegions) {
       for (const [index, region] of slide.nativeRegions.entries()) {
-        const replaced=context.target?.nativeRegions?.filter((old,i)=>region.editIndex===undefined ? regionsOverlap(region.box,old.box) : region.editIndex===i);
-        const selectedBox=context.selection;
-        if(selectedBox && (!selectionMatchesBox(selectedBox,region.box) || replaced?.some(old=>!selectionMatchesBox(selectedBox,old.box))))
+        const replaced = context.target?.nativeRegions?.filter((old, i) =>
+          region.editIndex === undefined
+            ? regionsOverlap(region.box, old.box)
+            : region.editIndex === i,
+        );
+        const selectedBox = context.selection;
+        if (
+          selectedBox &&
+          (!selectionMatchesBox(selectedBox, region.box) ||
+            replaced?.some((old) => !selectionMatchesBox(selectedBox, old.box)))
+        )
           problems.push(
             `${location}.nativeRegions.${index}.box · 返回用户圈选位置的对象。`,
           );
@@ -763,7 +775,7 @@ function selectionMatchesBox(selection: RegionBox, box: RegionBox) {
   if (selection.w === 4 && selection.h === 4) {
     const x = selection.x + 2,
       y = selection.y + 2;
-    if (box.w*box.h>5000) return false;
+    if (box.w * box.h > 5000) return false;
     return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
   }
   const width = Math.max(

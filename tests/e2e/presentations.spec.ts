@@ -1,10 +1,37 @@
 import { PDFDocument } from "pdf-lib";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { unzipSync, strFromU8 } from "fflate";
 import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { loginAdmin } from "./admin-session";
 import { ensureTestPlanner } from "../planner-fixture";
+
+async function enrollPresentationUser(page: Page) {
+  const origin = new URL(page.url()).origin;
+  const admin = await (await page.request.get("/api/auth/me")).json();
+  const username = `visual-${crypto.randomUUID().slice(0, 8)}`;
+  const invitation = await page.request.post("/api/admin/users", {
+    headers: { Origin: origin, "X-CSRF-Token": admin.csrfToken },
+    data: { username },
+  });
+  expect(invitation.ok()).toBe(true);
+  const { temporaryPassword } = await invitation.json();
+  const login = (password: string) =>
+    page.request.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { username, password },
+    });
+  const enrolled = await login(temporaryPassword);
+  expect(enrolled.ok()).toBe(true);
+  const { csrfToken } = await enrolled.json();
+  const password = `Visual-${crypto.randomUUID()}`;
+  const changed = await page.request.post("/api/auth/password", {
+    headers: { Origin: origin, "X-CSRF-Token": csrfToken },
+    data: { currentPassword: temporaryPassword, password },
+  });
+  expect(changed.ok()).toBe(true);
+  expect((await login(password)).ok()).toBe(true);
+}
 
 test("compose a native PPTX from the independent presentation canvas", async ({
   page,
@@ -408,30 +435,7 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
   await page.setViewportSize({ width: 1440, height: 900 });
   await loginAdmin(page);
   await ensureTestPlanner(page, "image-first-planner");
-  const origin = new URL(page.url()).origin;
-  const admin = await (await page.request.get("/api/auth/me")).json();
-  const username = `visual-${crypto.randomUUID().slice(0, 8)}`;
-  const invitation = await page.request.post("/api/admin/users", {
-    headers: { Origin: origin, "X-CSRF-Token": admin.csrfToken },
-    data: { username },
-  });
-  expect(invitation.ok()).toBe(true);
-  const { temporaryPassword } = await invitation.json();
-  const login = (password: string) =>
-    page.request.post("/api/auth/login", {
-      headers: { Origin: origin },
-      data: { username, password },
-    });
-  const enrolled = await login(temporaryPassword);
-  expect(enrolled.ok()).toBe(true);
-  const { csrfToken } = await enrolled.json();
-  const password = `Visual-${crypto.randomUUID()}`;
-  const changed = await page.request.post("/api/auth/password", {
-    headers: { Origin: origin, "X-CSRF-Token": csrfToken },
-    data: { currentPassword: temporaryPassword, password },
-  });
-  expect(changed.ok()).toBe(true);
-  expect((await login(password)).ok()).toBe(true);
+  await enrollPresentationUser(page);
   await page.goto("/presentations");
   await page.getByRole("textbox", { name: "文稿名称" }).fill("视觉稿交付");
   await page.getByRole("button", { name: "新建演示文稿" }).click();
@@ -531,6 +535,36 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
     .getByRole("button", { name: "查看方案" })
     .click();
   await page.getByRole("button", { name: "采用方案" }).click();
+  const docUrl = new URL("/api" + new URL(page.url()).pathname, page.url())
+    .href;
+  let drop = true;
+  await page.route(docUrl, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    if (route.request().postData()?.includes("需修订")) {
+      return route.fulfill({
+        status: 400,
+        json: { error: { code: "INVALID_INPUT" } },
+      });
+    }
+    if (!drop) return route.continue();
+    drop = false;
+    await route.fetch();
+    await route.abort("failed");
+  });
+  await expect(page.getByRole("button", { name: "返回画布" })).toBeEnabled();
+  await page.getByRole("textbox", { name: "图层文字" }).fill("回执前修订");
+  await expect(
+    page.getByText("无法连接服务，请检查网络后重试。"),
+  ).toBeVisible();
+  const rejected = page.waitForResponse(
+    (r) => r.url() === docUrl && r.status() === 400,
+  );
+  await page.getByRole("textbox", { name: "图层文字" }).fill("需修订");
+  await other.click();
+  await rejected;
+  await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
+    "需修订",
+  );
   await page.getByRole("textbox", { name: "图层文字" }).fill("分屏修订");
   await other.click();
   await expect(agentText).toHaveValue("另一页未提交的输入");
@@ -542,9 +576,9 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
   await page.getByRole("button", { name: "编排本页图层" }).click();
   const layers = page.getByRole("dialog", { name: "编排本页图层" });
   await layers.getByRole("textbox", { name: "图层文字" }).fill("审定指标");
-  const handle = await layers
-    .getByRole("button", { name: "移动图层 1" })
-    .boundingBox();
+  const layerHandle = layers.getByRole("button", { name: "移动图层 1" });
+  await layerHandle.hover();
+  const handle = await layerHandle.boundingBox();
   expect(handle).toBeTruthy();
   await page.mouse.move(handle!.x + 10, handle!.y + 10);
   await page.mouse.down();
@@ -679,4 +713,139 @@ test("inserts an independent page draft and saves undo without removing the sour
   await expect(
     page.getByText("文稿已有新版，请重新预览后导出。"),
   ).toBeVisible();
+});
+
+test("renders a planned canvas page before it enters the deck", async ({
+  page,
+}) => {
+  await loginAdmin(page);
+  await ensureTestPlanner(page, "canvas-page-planner");
+  await enrollPresentationUser(page);
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("画布先行");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("把概览和联审顺序各组织成一页。");
+  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+  await page.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "作为独立页稿放到画布" }).click();
+  const drafts = page.locator(".presentation-canvas-page");
+  const strip = page.getByRole("region", { name: "整稿页序" });
+  await expect(drafts).toHaveCount(2);
+  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+  await drafts.first().getByRole("button", { name: "生成视觉稿" }).click();
+  await page.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
+  await page.getByRole("button", { name: "采用为整页视觉稿" }).click();
+  await expect(
+    drafts.first().locator(".presentation-slide-preview img"),
+  ).toHaveCount(1);
+  await page.reload();
+  await expect(drafts).toHaveCount(2);
+  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+  await drafts
+    .first()
+    .getByRole("button", { name: "加入整稿…" })
+    .dragTo(strip.getByRole("button", { name: "插入为第 1 页" }));
+  await expect(drafts).toHaveCount(1);
+  await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
+  await page.getByRole("button", { name: "预览整稿" }).click();
+  const preview = page.getByRole("dialog");
+  await expect(preview.locator("figure")).toHaveCount(1);
+  const download = page.waitForEvent("download");
+  await preview.getByRole("button", { name: "导出PPTX" }).click();
+  const file = test.info().outputPath("canvas-selected.pptx");
+  await (await download).saveAs(file);
+  expect(
+    Object.keys(unzipSync(await readFile(file))).filter((n) =>
+      /^ppt\/slides\/slide\d+\.xml$/.test(n),
+    ),
+  ).toHaveLength(1);
+  await page.keyboard.press("Escape");
+  await strip.locator(".presentation-thumb").first().click();
+  await page.getByText("页面设置", { exact: true }).click();
+  await page.getByRole("button", { name: "移回画布" }).click();
+  await expect(drafts).toHaveCount(2);
+  await strip.getByRole("button", { name: "撤销页序操作" }).click();
+  await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
+  const endpoint = "/api" + new URL(page.url()).pathname;
+  const headers = {
+    Origin: new URL(page.url()).origin,
+    "X-CSRF-Token": (await (await page.request.get("/api/auth/me")).json())
+      .csrfToken,
+  };
+  const [job] = (await (await page.request.get(endpoint + "/jobs")).json())
+    .jobs;
+  expect(
+    (
+      await page.request.post(endpoint + "/jobs/" + job.id + "/stage", {
+        headers,
+        data: {},
+      })
+    ).ok(),
+  ).toBe(true);
+  expect(
+    (
+      await page.request.post(endpoint + "/jobs/" + job.id + "/apply", {
+        headers,
+        data: {},
+      })
+    ).status(),
+  ).toBe(409);
+  const snap = await (await page.request.get(endpoint)).json();
+  expect(
+    (
+      await page.request.post(endpoint, {
+        headers,
+        data: {
+          revision: snap.revision,
+          document: {
+            ...snap.document,
+            slides: snap.document.slides.map((s: { id: string }) => ({
+              ...s,
+              locked: true,
+            })),
+          },
+        },
+      })
+    ).ok(),
+  ).toBe(true);
+  const created = await page.request.post(endpoint + "/jobs", {
+    headers,
+    data: {
+      revision: snap.revision + 1,
+      canvasOnly: true,
+      requestKey: crypto.randomUUID(),
+      instruction: "再做一组独立页稿",
+      materialIds: [],
+    },
+  });
+  expect(created.ok()).toBe(true);
+  const planned = await created.json();
+  await expect
+    .poll(
+      async () =>
+        (await (await page.request.get(endpoint + "/jobs")).json()).jobs.find(
+          (j: { id: string }) => j.id === planned.id,
+        )?.state,
+      { timeout: 15000 },
+    )
+    .toBe("succeeded");
+  expect(
+    (
+      await page.request.post(endpoint + "/jobs/" + planned.id + "/apply", {
+        headers,
+        data: {},
+      })
+    ).status(),
+  ).toBe(409);
+  const staged = await page.request.post(
+    endpoint + "/jobs/" + planned.id + "/stage",
+    { headers, data: {} },
+  );
+  expect(staged.ok()).toBe(true);
+  const updated = await staged.json();
+  expect(updated.document.slides).toHaveLength(1);
+  expect(updated.document.slides[0].locked).toBe(true);
+  expect(updated.document.canvasPages.length).toBeGreaterThan(1);
 });

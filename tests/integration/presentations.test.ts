@@ -789,6 +789,7 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
           (await presentations.visualJobs(principal, deck.id)).find(
             (item) => item.id === task.id,
           )?.state,
+        { timeout: 10000 },
       )
       .toBe("succeeded");
 

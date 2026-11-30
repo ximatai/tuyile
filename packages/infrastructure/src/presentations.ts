@@ -54,7 +54,10 @@ type JobRow = {
   charged: boolean;
   error_code: string | null;
   input_hash: string;
-  input: PresentationAgentInput & { scope?: string[] };
+  input: PresentationAgentInput & {
+    scope?: string[];
+    appliedToCanvas?: boolean;
+  };
   presentation_draft: PresentationJob["draft"];
   presentation_applied_revision: number | null;
 };
@@ -81,6 +84,7 @@ const jobDto = (row: JobRow): PresentationJob => ({
   appliedRevision: row.presentation_applied_revision,
   preserveVisual: row.input.preserveVisual,
   rebuildVisual: row.input.rebuildVisual,
+  canvasOnly: row.input.canvasOnly,
   scope: row.input.scope,
   materialIds: row.input.materialIds,
 });
@@ -259,7 +263,15 @@ class PresentationRepository extends PgCreationContext {
     const selectedPages =
       input.slideIds ?? (input.slideId ? [input.slideId] : undefined);
     const requested = selectedPages ? new Set(selectedPages) : undefined;
-    const currentPages = current.document.slides;
+    if (
+      input.canvasOnly &&
+      (input.slideId ||
+        input.slideIds ||
+        input.rebuildVisual ||
+        input.reviewSlide)
+    )
+      throw new AppError("INVALID_INPUT", 400);
+    const currentPages = input.canvasOnly ? [] : current.document.slides;
     const scoped = !!requested || currentPages.some((slide) => slide.locked);
     const selectedSlides = currentPages.filter(
       (slide) => requested?.has(slide.id) ?? !slide.locked,
@@ -272,8 +284,13 @@ class PresentationRepository extends PgCreationContext {
     )
       throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
     const scope = scoped ? selectedSlides.map((slide) => slide.id) : undefined;
-    const maxSlides = scope ? 30 - currentPages.length + scope.length : 30;
+    const maxSlides = input.canvasOnly
+      ? 30 - (current.document.canvasPages?.length ?? 0)
+      : scope
+        ? 30 - currentPages.length + scope.length
+        : 30;
 
+    if (maxSlides < 1) throw new AppError("PRESENTATION_CANVAS_FULL", 409);
     const selected = new Set(input.materialIds);
     const materials = current.document.materials.filter((item) =>
       selected.has(item.id),
@@ -420,7 +437,7 @@ class PresentationRepository extends PgCreationContext {
             reviewGoal:
               "检查当前页渲染是否可读，以及文字和图片的位置。依据用户的修改指令返回修订页。",
           }),
-          outline: current.document.slides.map(({ id, title, locked }) => ({
+          outline: currentPages.map(({ id, title, locked }) => ({
             id,
             title,
             locked,
@@ -489,7 +506,7 @@ class PresentationRepository extends PgCreationContext {
     );
     return rows.map(jobDto);
   }
-  async apply(p: Principal, id: string, jobId: string) {
+  async apply(p: Principal, id: string, jobId: string, canvas = false) {
     const current = await this.read(p, id, true);
     const job = (
       await this.c.query<JobRow>(
@@ -498,7 +515,13 @@ class PresentationRepository extends PgCreationContext {
       )
     ).rows[0];
     if (!job) throw new AppError("NOT_FOUND", 404);
-    if (job.presentation_applied_revision !== null) return current;
+    if (job.presentation_applied_revision !== null) {
+      if (!!job.input.appliedToCanvas !== canvas)
+        throw new AppError("PRESENTATION_ALREADY_ADOPTED", 409);
+      return current;
+    }
+    if (job.input.canvasOnly && !canvas)
+      throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     if (
       job.state !== "succeeded" ||
       !job.presentation_draft ||
@@ -516,9 +539,11 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     const scope =
       job.input.scope ?? (job.input.slideId ? [job.input.slideId] : undefined);
-    const editable = scope
-      ? current.document.slides.filter((slide) => scope.includes(slide.id))
-      : current.document.slides;
+    const editable = job.input.canvasOnly
+      ? []
+      : scope
+        ? current.document.slides.filter((slide) => scope.includes(slide.id))
+        : current.document.slides;
     if (
       editable.some((slide) => slide.locked) ||
       (scope && editable.length !== scope.length)
@@ -531,21 +556,38 @@ class PresentationRepository extends PgCreationContext {
       )
     )
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
+    if (canvas && (scope || job.input.rebuildVisual))
+      throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
+    const proposed = composePresentationRevision(
+      current.document,
+      job.presentation_draft,
+      scope,
+      job.input.preserveVisual !== false,
+      () => randomUUID(),
+    );
+    const previousPages = current.document.canvasPages ?? [];
     const document = presentationDocument.safeParse(
-      composePresentationRevision(
-        current.document,
-        job.presentation_draft,
-        scope,
-        job.input.preserveVisual !== false,
-        () => randomUUID(),
-      ),
+      canvas
+        ? {
+            ...current.document,
+            canvasPages: [
+              ...previousPages,
+              ...proposed.slides.map((page, index) => ({
+                ...page,
+                id: randomUUID(),
+                x: 400 + ((previousPages.length + index) % 4) * 320,
+                y: 540 + Math.floor((previousPages.length + index) / 4) * 240,
+              })),
+            ],
+          }
+        : proposed,
     );
     if (!document.success)
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     const result = await this.save(p, id, current.revision, document.data);
     await this.c.query(
-      "UPDATE planning_jobs SET presentation_applied_revision=$2 WHERE id=$1",
-      [jobId, result.revision],
+      "UPDATE planning_jobs SET presentation_applied_revision=$2,input=input || jsonb_build_object('appliedToCanvas',$3::boolean) WHERE id=$1",
+      [jobId, result.revision, canvas],
     );
     return result;
   }
@@ -610,9 +652,12 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("PRESENTATION_CONFLICT", 409);
     if (task.state !== "succeeded" || !task.asset_id)
       throw new AppError("PRESENTATION_VISUAL_UNAVAILABLE", 409);
-    const slide = current.document.slides.find(
-      (item) => item.id === task.presentation_slide_id,
+    const onCanvas = current.document.canvasPages?.some(
+      (s) => s.id === task.presentation_slide_id,
     );
+    const pageList = onCanvas ? "canvasPages" : "slides";
+    const pages = current.document[pageList] ?? [];
+    const slide = pages.find((item) => item.id === task.presentation_slide_id);
     if (!slide) throw new AppError("NOT_FOUND", 404);
     if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
     const fullPage = task.input.visualKind === "full-page";
@@ -679,7 +724,7 @@ class PresentationRepository extends PgCreationContext {
               y: Math.min(100000, slide.y + 224),
             },
           ],
-      slides: current.document.slides.map((item) =>
+      [pageList]: pages.map((item) =>
         item.id === slide.id
           ? fullPage
             ? {
@@ -800,8 +845,11 @@ export class PgPresentations {
   jobs(p: Principal, id: string) {
     return this.tx.read((c) => this.repo(c).jobs(p, id));
   }
-  apply(p: Principal, id: string, jobId: string) {
-    return this.tx.write((c) => this.repo(c).apply(p, id, jobId), [p.id]);
+  apply(p: Principal, id: string, jobId: string, canvas = false) {
+    return this.tx.write(
+      (c) => this.repo(c).apply(p, id, jobId, canvas),
+      [p.id],
+    );
   }
   versions(p: Principal, id: string) {
     return this.tx.read((c) => this.repo(c).versions(p, id));
