@@ -1,6 +1,7 @@
 import { composeCreativePrompt } from "@tuyile/contracts";
 import type { TaskRow, AssetRow, OutputRow, PolicyRow } from "./rows.js";
 import pg from "pg";
+import { checkPresentationGrant } from "../presentation-access.js";
 import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import {
   AppError,
@@ -60,6 +61,7 @@ export class PgCreationContext {
     ).rows[0];
     if (!r?.enabled || r.execution_version !== p.executionVersion)
       throw new AppError("UNAUTHENTICATED", 401);
+    await checkPresentationGrant(c, p);
     if (admin && r.role !== "admin") throw new AppError("FORBIDDEN", 403);
     if (
       !(

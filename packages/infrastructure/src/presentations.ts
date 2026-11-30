@@ -79,6 +79,35 @@ function proofKey(doc: PresentationDocument, slideId?: string) {
     )
     .digest("hex");
 }
+function protectLockedPages(
+  previous: PresentationDocument,
+  next: PresentationDocument,
+) {
+  for (const group of ["slides", "canvasPages"] as const) {
+    for (const page of previous[group] ?? []) {
+      if (!page.locked) continue;
+      const updated = next[group]?.find((item) => item.id === page.id);
+      if (!isDeepStrictEqual(page, updated))
+        throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+      const dependencies = (doc: PresentationDocument) => {
+        const input = presentationPageRenderInput(doc, page, 1);
+        const ids = new Set([
+          ...page.sourceIds,
+          ...input.materials.map((m) => m.id),
+        ]);
+        return [
+          doc.style,
+          doc.materials
+            .filter((m) => ids.has(m.id))
+            .map(({ x, y, ...material }) => material)
+            .sort((a, b) => a.id.localeCompare(b.id)),
+        ];
+      };
+      if (!isDeepStrictEqual(dependencies(previous), dependencies(next)))
+        throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+    }
+  }
+}
 const summary = (row: PresentationRow) => ({
   id: row.id,
   name: row.name,
@@ -158,6 +187,7 @@ class PresentationRepository extends PgCreationContext {
     id: string,
     revision: number,
     document: PresentationDocument,
+    preserveLocks = false,
   ) {
     const previous = await this.read(p, id, true);
     if (previous.revision !== revision) {
@@ -168,6 +198,7 @@ class PresentationRepository extends PgCreationContext {
         return previous;
       throw new AppError("PRESENTATION_CONFLICT", 409);
     }
+    if (preserveLocks) protectLockedPages(previous.document, document);
     const assetIds = [
       ...new Set(
         document.materials.flatMap((material) =>
@@ -578,8 +609,7 @@ class PresentationRepository extends PgCreationContext {
       }),
     }));
   }
-  async apply(p: Principal, id: string, jobId: string, canvas = false) {
-    const current = await this.read(p, id, true);
+  async getPlanningJob(id: string, jobId: string) {
     const job = (
       await this.c.query<JobRow>(
         "SELECT * FROM planning_jobs WHERE presentation_id=$1 AND id=$2",
@@ -587,11 +617,13 @@ class PresentationRepository extends PgCreationContext {
       )
     ).rows[0];
     if (!job) throw new AppError("NOT_FOUND", 404);
-    if (job.presentation_applied_revision !== null) {
-      if (!!job.input.appliedToCanvas !== canvas)
-        throw new AppError("PRESENTATION_ALREADY_ADOPTED", 409);
-      return current;
-    }
+    return job;
+  }
+  candidateDocument(
+    current: PresentationSnapshot,
+    job: JobRow,
+    canvas: boolean,
+  ) {
     if (job.input.canvasOnly && !canvas)
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     if (
@@ -663,7 +695,18 @@ class PresentationRepository extends PgCreationContext {
     );
     if (!document.success)
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
-    const result = await this.save(p, id, current.revision, document.data);
+    return document.data;
+  }
+  async apply(p: Principal, id: string, jobId: string, canvas = false) {
+    const current = await this.read(p, id, true);
+    const job = await this.getPlanningJob(id, jobId);
+    if (job.presentation_applied_revision !== null) {
+      if (!!job.input.appliedToCanvas !== canvas)
+        throw new AppError("PRESENTATION_ALREADY_ADOPTED", 409);
+      return current;
+    }
+    const document = this.candidateDocument(current, job, canvas);
+    const result = await this.save(p, id, current.revision, document);
     await this.c.query(
       "UPDATE planning_jobs SET presentation_applied_revision=$2,input=input || jsonb_build_object('appliedToCanvas',$3::boolean) || jsonb_strip_nulls(jsonb_build_object('proofKey',$4::text)) WHERE id=$1",
       [
@@ -921,9 +964,10 @@ export class PgPresentations {
     id: string,
     revision: number,
     document: PresentationDocument,
+    preserveLocks = false,
   ) {
     return this.tx.write(
-      (c) => this.repo(c).save(p, id, revision, document),
+      (c) => this.repo(c).save(p, id, revision, document, preserveLocks),
       [p.id],
     );
   }
@@ -990,6 +1034,64 @@ export class PgPresentations {
         ),
       [p.id],
     );
+  }
+  async preview(
+    p: Principal,
+    id: string,
+    target:
+      | { slideId: string }
+      | { jobId: string; page: number; canvasOnly?: boolean },
+    revision: number,
+    signal?: AbortSignal,
+  ) {
+    const { input, assets } = await this.tx.read(async (c) => {
+      const repo = this.repo(c);
+      const { current, assets } = await repo.exportInputs(p, id, revision);
+      let doc = current.document;
+      let index: number;
+      let slide: PresentationDocument["slides"][number] | undefined;
+      if ("jobId" in target) {
+        const job = await repo.getPlanningJob(id, target.jobId);
+        if (job.presentation_applied_revision !== null)
+          throw new AppError("PRESENTATION_ALREADY_ADOPTED", 409);
+        const canvas = !!(job.input.canvasOnly || target.canvasOnly);
+        doc = repo.candidateDocument(current, job, canvas);
+        index = target.page - 1;
+        slide = canvas
+          ? doc.canvasPages?.[
+              (current.document.canvasPages?.length ?? 0) + index
+            ]
+          : doc.slides[index];
+      } else {
+        index = doc.slides.findIndex((page) => page.id === target.slideId);
+        slide =
+          index >= 0
+            ? doc.slides[index]
+            : doc.canvasPages?.find((page) => page.id === target.slideId);
+      }
+      if (!slide) throw new AppError("NOT_FOUND", 404);
+      return {
+        input: presentationPageRenderInput(doc, slide, Math.max(1, index + 1)),
+        assets,
+      };
+    });
+    if (this.activeInspections >= maxConcurrentPresentationInspections)
+      throw new AppError("PRESENTATION_RENDER_BUSY", 429);
+    this.activeInspections++;
+    try {
+      signal?.throwIfAborted();
+      const previews = new Map<string, Uint8Array>();
+      for (const material of input.materials) {
+        if (material.kind !== "image" || previews.has(material.assetId))
+          continue;
+        const asset = assets.get(material.assetId);
+        if (!asset) throw new AppError("REFERENCE_UNAVAILABLE", 409);
+        previews.set(asset.id, await this.files.read(asset, true));
+      }
+      return (await inspectPresentationPreview(input, previews)).bytes;
+    } finally {
+      this.activeInspections--;
+    }
   }
   async inspect(
     p: Principal,

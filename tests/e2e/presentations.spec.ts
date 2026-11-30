@@ -1,3 +1,6 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { z, type PresentationSnapshot } from "@tuyile/contracts";
 import { PDFDocument } from "pdf-lib";
 import { test, expect, type Page } from "@playwright/test";
 import { unzipSync, strFromU8 } from "fflate";
@@ -848,4 +851,94 @@ test("renders a planned canvas page before it enters the deck", async ({
   expect(updated.document.slides).toHaveLength(1);
   expect(updated.document.slides[0].locked).toBe(true);
   expect(updated.document.canvasPages.length).toBeGreaterThan(1);
+});
+
+test("continues a saved web slide deck in an external MCP client", async ({
+  page,
+  baseURL,
+}) => {
+  await loginAdmin(page);
+  await enrollPresentationUser(page);
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("MCP 联合编排");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await page.getByRole("button", { name: "添加文案" }).click();
+  const material = page.getByRole("dialog", { name: "添加文案" });
+  await material.getByRole("textbox", { name: "素材名称" }).fill("原始资料");
+  await material
+    .getByRole("textbox", { name: "素材正文" })
+    .fill("先认领，再填写批号。");
+  await material.getByRole("button", { name: "加入画布" }).click();
+  await page.getByRole("button", { name: "在 Codex 中继续" }).click();
+  const connect = page.getByRole("dialog", { name: "连接 Codex" });
+  await connect
+    .getByRole("checkbox", { name: "允许读写和导出演示文稿" })
+    .check();
+  await connect.getByRole("button", { name: "签发令牌并继续" }).click();
+  const token = await connect.getByLabel("账号访问令牌").inputValue();
+  const id = new URL(page.url()).pathname.split("/").pop()!;
+  const client = new Client({ name: "tuyile-release-check", version: "1" });
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL("/mcp", baseURL), {
+        requestInit: { headers: { Authorization: "Bearer " + token } },
+      }),
+    );
+    await client.callTool({ name: "check_connection", arguments: {} });
+    const result = await client.callTool({
+      name: "read_presentation",
+      arguments: { presentationId: id },
+    });
+    const snapshot =
+      result.structuredContent as unknown as PresentationSnapshot;
+    expect(snapshot.document.materials[0].label).toBe("原始资料");
+    const updated = await client.callTool({
+      name: "save_presentation",
+      arguments: {
+        presentationId: id,
+        revision: snapshot.revision,
+        document: {
+          ...snapshot.document,
+          slides: [
+            {
+              id: crypto.randomUUID(),
+              x: 0,
+              y: 0,
+              layout: "text",
+              title: "交接流程",
+              body: ["先认领，再填写批号。"],
+              sourceIds: [snapshot.document.materials[0].id],
+            },
+          ],
+        },
+      },
+    });
+    expect(updated.isError).not.toBe(true);
+    await page.reload();
+    await expect(
+      page.locator(".presentation-page-node").filter({ hasText: "交接流程" }),
+    ).toBeVisible();
+    const file = await client.callTool({
+      name: "export_presentation",
+      arguments: {
+        presentationId: id,
+        revision: z
+          .object({ revision: z.number() })
+          .parse(updated.structuredContent).revision,
+        format: "pptx",
+      },
+    });
+    const resource = await client.readResource({
+      uri: z.object({ uri: z.string() }).parse(file.structuredContent).uri,
+    });
+    const zip = unzipSync(
+      Buffer.from(
+        z.object({ blob: z.string() }).parse(resource.contents[0]).blob,
+        "base64",
+      ),
+    );
+    expect(strFromU8(zip["ppt/slides/slide1.xml"])).toContain("交接流程");
+  } finally {
+    await client.close();
+  }
 });

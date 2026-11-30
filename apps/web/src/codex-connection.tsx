@@ -27,6 +27,7 @@ const scopeLabels = {
   "canvas:write": "编辑",
   "images:generate": "生图",
   "images:download": "原图链接",
+  "presentations:manage": "演示文稿",
 };
 const accountConnectionPath = "/account/external-agent";
 const accountConnectionKey = "codex-account-connection";
@@ -60,6 +61,7 @@ export function useCodexAccountConnection() {
 function permissionsFromScopes(scopes: readonly ExternalAgentScope[]) {
   return {
     allowCanvasWrite: scopes.includes("canvas:write"),
+    allowPresentations: scopes.includes("presentations:manage"),
     allowGeneration: scopes.includes("images:generate"),
     allowDownload: scopes.includes("images:download"),
   };
@@ -67,10 +69,12 @@ function permissionsFromScopes(scopes: readonly ExternalAgentScope[]) {
 
 export function CodexConnection({
   projectId,
+  presentationId,
   handoffCopied,
   onBusyChange,
 }: {
   projectId?: string;
+  presentationId?: string;
   handoffCopied?: boolean;
   onBusyChange: (busy: boolean) => void;
 }) {
@@ -81,9 +85,11 @@ export function CodexConnection({
   const mcpUrl = new URL("/mcp", location.origin).href;
   const connectionName = codexConnectionName(session.user.id);
   const tokenVariable = `${connectionName.toUpperCase()}_TOKEN`;
-  const prompt = projectId
-    ? codexProjectPrompt(session.user.id, projectId)
-    : `请调用图一乐 MCP（${connectionName}）的 check_connection 工具，验证账号连接。`;
+  const prompt = presentationId
+    ? `请用图一乐 MCP（${connectionName}）调用 check_connection，然后用 read_presentation 读取文稿 ${presentationId} 的最新保存版本。文稿地址 ${new URL("/presentations/" + presentationId, location.origin).href}。接下来我会告诉你要改哪一页。`
+    : projectId
+      ? codexProjectPrompt(session.user.id, projectId)
+      : `请调用图一乐 MCP（${connectionName}）的 check_connection 工具，验证账号连接。`;
   const config = `[mcp_servers.${connectionName}]
 url = "${mcpUrl}"
 bearer_token_env_var = "${tokenVariable}"`;
@@ -118,13 +124,19 @@ bearer_token_env_var = "${tokenVariable}"`;
       .then((result) => {
         setConnection(result);
         setPermissions(permissionsFromScopes(result.savedScopes));
-        setStep(result.grant ? 1 : 0);
+        setStep(
+          result.grant &&
+            (!presentationId ||
+              result.grant.scopes.includes("presentations:manage"))
+            ? 1
+            : 0,
+        );
       })
       .catch((cause: Error) => {
         if (!controller.signal.aborted) setLoadError(cause.message);
       });
     return () => controller.abort();
-  }, [csrf, loadAttempt]);
+  }, [csrf, loadAttempt, presentationId]);
 
   function setWorking(value: boolean) {
     setBusy(value);
@@ -272,13 +284,16 @@ bearer_token_env_var = "${tokenVariable}"`;
             Codex 已连接
           </h3>
           <p>
-            {projectId
-              ? "复制当前项目的提示，在 Codex 中继续。"
-              : "打开任意项目，在画布点击「在 Codex 中继续」即可开始。"}
+            {presentationId
+              ? "复制文稿提示，在 Codex 中继续。"
+              : projectId
+                ? "复制当前项目的提示，在 Codex 中继续。"
+                : "打开任意项目，在画布点击「在 Codex 中继续」即可开始。"}
           </p>
         </div>
       </div>
-      {projectId && (
+      {(projectId ||
+        (presentationId && grant?.scopes.includes("presentations:manage"))) && (
         <>
           <Input.TextArea
             aria-label="给 Codex 的项目提示"
@@ -367,6 +382,18 @@ bearer_token_env_var = "${tokenVariable}"`;
               允许编辑画布
             </Checkbox>
             <Checkbox
+              checked={permissions.allowPresentations}
+              disabled={busy}
+              onChange={(event) =>
+                setPermissions({
+                  ...permissions,
+                  allowPresentations: event.target.checked,
+                })
+              }
+            >
+              允许读写和导出演示文稿
+            </Checkbox>
+            <Checkbox
               checked={permissions.allowGeneration}
               disabled={busy}
               onChange={(event) =>
@@ -376,7 +403,8 @@ bearer_token_env_var = "${tokenVariable}"`;
                 })
               }
             >
-              允许提交生图{" "}
+              允许提交生图
+              {permissions.allowPresentations && "和文稿 Agent 任务"}{" "}
               <span className="external-agent-muted">· 成功图片计入额度</span>
             </Checkbox>
             <Checkbox
@@ -473,6 +501,7 @@ bearer_token_env_var = "${tokenVariable}"`;
             <Button
               className="primary"
               loading={busy}
+              disabled={!!presentationId && !permissions.allowPresentations}
               onClick={() => void change("issue")}
             >
               {grant ? "替换令牌并继续" : "签发令牌并继续"}
@@ -548,10 +577,12 @@ export function CodexAccountDialog({
   open,
   onClose,
   afterClose,
+  presentationId,
 }: {
   open: boolean;
   onClose: () => void;
-  afterClose: () => void;
+  afterClose?: () => void;
+  presentationId?: string;
 }) {
   const [busy, setBusy] = useState(false);
   return (
@@ -569,7 +600,10 @@ export function CodexAccountDialog({
       width={680}
     >
       <div className="external-agent-dialog">
-        <CodexConnection onBusyChange={setBusy} />
+        <CodexConnection
+          presentationId={presentationId}
+          onBusyChange={setBusy}
+        />
       </div>
     </Modal>
   );

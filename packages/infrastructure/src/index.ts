@@ -18,3 +18,5 @@ export * from "./external-agent.js";
 export * from "./presentation-pptx.js";
 export * from "./presentations.js";
 export * from "./presentation-preview.js";
+
+export { presentationMcpPrincipal } from "./presentation-access.js";

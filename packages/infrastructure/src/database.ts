@@ -248,7 +248,7 @@ export async function assertSchema(pool: pg.Pool) {
     "SELECT version FROM schema_migrations ORDER BY version",
   );
   if (
-    result.rows.length !== 42 ||
+    result.rows.length !== 43 ||
     result.rows[0].version !== 1 ||
     result.rows[1].version !== 2 ||
     result.rows[2].version !== 3 ||
@@ -290,7 +290,8 @@ export async function assertSchema(pool: pg.Pool) {
     result.rows[38].version !== 39 ||
     result.rows[39].version !== 40 ||
     result.rows[40].version !== 41 ||
-    result.rows[41].version !== 42
+    result.rows[41].version !== 42 ||
+    result.rows[42].version !== 43
   )
     throw new Error("SCHEMA_VERSION_MISMATCH_RUN_MIGRATIONS");
   const r = await pool.query(

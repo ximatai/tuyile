@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { randomBytes, randomUUID } from "node:crypto";
 import sharp from "sharp";
-import { CanvasService } from "@tuyile/core";
 import {
+  AgentService,
+  ExtensionService,
+  PlanningExecutor,
+  CanvasService,
+} from "@tuyile/core";
+import {
+  PgPresentations,
+  CompatiblePlanningProvider,
+  renderPresentationPreview,
   PgCanvasStore,
   PgExternalAgentTokens,
   security,
 } from "@tuyile/infrastructure";
-import { emptyCanvas } from "@tuyile/contracts";
+import { emptyCanvas, planningProviderInput } from "@tuyile/contracts";
 import { createApp } from "../../apps/api/src/app.js";
 import { imageFixture } from "../creation-fixture.js";
 import { finishTemporaryPassword, testPassword } from "../test-database.js";
@@ -31,6 +39,7 @@ async function mcpFixture(f: Awaited<ReturnType<typeof imageFixture>>) {
     undefined,
     undefined,
     tokens,
+    new PgPresentations(f.pool, process.env.APP_MASTER_KEY!, true, f.files),
   );
   const projectUrl = `${origin}/projects/${f.project.id}`;
   const path = `/api/projects/${f.project.id}/external-agent`;
@@ -751,7 +760,9 @@ it("reads project images and requires permission for revocable short download li
   ).structuredContent;
   const linkExpires = Date.parse(expiresAt) / 1000;
   expect(linkExpires).toBeGreaterThanOrEqual(issuedAfter + 5 * 60);
-  expect(linkExpires).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 5 * 60);
+  expect(linkExpires).toBeLessThanOrEqual(
+    Math.floor(Date.now() / 1000) + 5 * 60,
+  );
   const download = await app.request(downloadUrl);
   expect(download.status).toBe(200);
   expect(download.headers.get("Cache-Control")).toBe("private, no-store");
@@ -785,4 +796,241 @@ it("reads project images and requires permission for revocable short download li
       (tool: { name: string }) => tool.name,
     ),
   ).not.toContain("get_image_download_link");
+});
+
+it("hands a web-edited presentation back to an authorized MCP client and exports the exact revision", async () => {
+  const { rpc, accountChange, app, headers } = mcp;
+  const tokenFor = async (permissions: object) => {
+    const response = await accountChange({ action: "issue", ...permissions });
+    expect(response.status).toBe(201);
+    return (await response.json()).token as string;
+  };
+  const names = async (token: string) =>
+    (await (await rpc(token, "tools/list")).json()).result.tools.map(
+      (t: { name: string }) => t.name,
+    );
+  const legacy = await mcp.issue(true, true);
+  expect(await names(legacy)).not.toContain("read_presentation");
+  const limited = await tokenFor({});
+  expect(await names(limited)).not.toContain("read_presentation");
+  const manage = await tokenFor({ allowPresentations: true });
+  expect(await names(manage)).toContain("save_presentation");
+  expect(await names(manage)).not.toContain("plan_presentation");
+  const token = await tokenFor({
+    allowPresentations: true,
+    allowGeneration: true,
+  });
+  const invoke = async (name: string, args: object) =>
+    (await (await rpc(token, "tools/call", { name, arguments: args })).json())
+      .result;
+  const call = async (name: string, args: object) => {
+    const result = await invoke(name, args);
+    expect(
+      result.isError,
+      JSON.stringify(result.content).slice(0, 240),
+    ).not.toBe(true);
+    return result.structuredContent;
+  };
+  const deck = await call("create_presentation", { name: "操作培训" });
+  const ref = { presentationId: deck.id };
+  const upload = await call("upload_presentation_image", {
+    base64: f.png.toString("base64"),
+  });
+  const material = {
+    kind: "text",
+    id: randomUUID(),
+    label: "手册",
+    x: 0,
+    y: 0,
+    text: "首次交接前核验权限",
+  };
+  const saved = await call("save_presentation", {
+    ...ref,
+    revision: deck.revision,
+    document: {
+      ...deck.document,
+      materials: [
+        material,
+        {
+          kind: "image",
+          id: randomUUID(),
+          assetId: upload.assetId,
+          label: "参考封面",
+          role: "cover-reference",
+          x: 0,
+          y: 240,
+        },
+      ],
+    },
+  });
+  await new ExtensionService(f.creationStore).savePlanning(
+    f.principal,
+    planningProviderInput.parse({
+      mode: "fake",
+      baseUrl: "",
+      model: "test-planner",
+      supportsImages: true,
+    }),
+  );
+  const agent = new AgentService(
+    f.creationStore,
+    f.files,
+    undefined,
+    renderPresentationPreview,
+  );
+  const queued = await call("plan_presentation", {
+    ...ref,
+    revision: saved.revision,
+    requestKey: randomUUID(),
+    instruction: "根据手册编排",
+    materialIds: [material.id],
+  });
+  await new PlanningExecutor(
+    agent,
+    new CompatiblePlanningProvider(true),
+  ).execute((await agent.claim([]))!, new AbortController().signal);
+  expect(
+    (
+      await invoke("preview_presentation_candidate", {
+        ...ref,
+        revision: saved.revision,
+        jobId: queued.id,
+        page: 1,
+      })
+    ).content[0].type,
+  ).toBe("image");
+  expect((await call("read_presentation", ref)).revision).toBe(saved.revision);
+  const planned = await call("apply_presentation_plan", {
+    ...ref,
+    jobId: queued.id,
+  });
+  const page = planned.document.slides[0];
+  const image = await call("generate_presentation_visual", {
+    ...ref,
+    slideId: page.id,
+    revision: planned.revision,
+    requestKey: randomUUID(),
+    visualKind: "full-page",
+    model: "test-image",
+    width: 1024,
+    height: 576,
+    quality: "medium",
+    count: 1,
+    format: "png",
+    prompt: "培训封面",
+  });
+  await f.worker();
+  await expect
+    .poll(
+      async () =>
+        (await call("read_presentation_tasks", ref)).visuals.find(
+          (v: { id: string }) => v.id === image.id,
+        )?.state,
+    )
+    .toBe("succeeded");
+  const adopted = await call("apply_presentation_visual", {
+    ...ref,
+    taskId: image.id,
+    revision: planned.revision,
+  });
+  const manual = {
+    ...adopted.document,
+    slides: adopted.document.slides.map((slide: { id: string }) => ({
+      ...slide,
+      notes: "网页刚保存",
+    })),
+  };
+  const web = await app.request("/api/presentations/" + deck.id, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ revision: adopted.revision, document: manual }),
+  });
+  expect(web.status).toBe(200);
+  expect(
+    (
+      await invoke("save_presentation", {
+        ...ref,
+        revision: adopted.revision,
+        document: adopted.document,
+      })
+    ).content[0].text,
+  ).toBe("PRESENTATION_CONFLICT");
+  const latest = await call("read_presentation", ref);
+  expect(latest.document.slides[0].notes).toBe("网页刚保存");
+  const final = await call("save_presentation", {
+    ...ref,
+    revision: latest.revision,
+    document: {
+      ...latest.document,
+      slides: [...latest.document.slides].reverse(),
+    },
+  });
+  expect(
+    (
+      await invoke("preview_presentation_slide", {
+        ...ref,
+        slideId: page.id,
+        revision: final.revision,
+      })
+    ).content[0].type,
+  ).toBe("image");
+  for (const format of ["pptx", "pdf", "images"]) {
+    const file = await call("export_presentation", {
+      ...ref,
+      revision: final.revision,
+      format,
+    });
+    const result = await (
+      await rpc(token, "resources/read", { uri: file.uri })
+    ).json();
+    const bytes = Buffer.from(result.result.contents[0].blob, "base64");
+    expect(bytes.subarray(0, 2).toString()).toBe(
+      format === "pdf" ? "%P" : "PK",
+    );
+    expect(
+      (await (await rpc(legacy, "resources/read", { uri: file.uri })).json())
+        .error,
+    ).toBeDefined();
+  }
+  const canvasPage = {
+    id: randomUUID(),
+    x: 0,
+    y: 0,
+    title: "待编入",
+    layout: "text",
+    body: ["待编入"],
+    sourceIds: [material.id],
+    locked: true as const,
+  };
+  const locked = await call("save_presentation", {
+    ...ref,
+    revision: final.revision,
+    document: { ...final.document, canvasPages: [canvasPage] },
+  });
+  expect(
+    (
+      await invoke("preview_presentation_slide", {
+        ...ref,
+        revision: locked.revision,
+        slideId: canvasPage.id,
+      })
+    ).content[0].type,
+  ).toBe("image");
+  for (const change of [
+    { canvasPages: [], slides: [...locked.document.slides, canvasPage] },
+    {
+      materials: locked.document.materials.map((m: { id: string }) =>
+        m.id === material.id ? { ...m, text: "变更依据" } : m,
+      ),
+    },
+  ]) {
+    const rejected = await invoke("save_presentation", {
+      ...ref,
+      revision: locked.revision,
+      document: { ...locked.document, ...change },
+    });
+    expect(rejected.content[0].text).toBe("PRESENTATION_SLIDE_LOCKED");
+  }
+  await accountChange({ action: "revoke" });
+  expect((await rpc(token, "tools/list")).status).toBe(401);
 });

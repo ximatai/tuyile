@@ -41,7 +41,14 @@ import { security } from "@tuyile/infrastructure";
 import type { Context } from "hono";
 // DTO validation and HTTP concerns stay here; the core never reads cookies or requests.
 export type ApiEnv = {
-  Variables: { session: SessionView; requestId: string; styleNonce: string };
+  Variables: {
+    mcpAccess: NonNullable<
+      Awaited<ReturnType<PgExternalAgentTokens["authenticate"]>>
+    >;
+    session: SessionView;
+    requestId: string;
+    styleNonce: string;
+  };
 };
 const cookieName = "tuyile_session";
 const svgRevisionPath = /^\/api\/images\/assets\/[^/]+\/svg-revisions$/;
@@ -349,6 +356,7 @@ export function createApp(
       externalAgent,
       config.origin,
       creation,
+      presentations,
     );
   if (catalog) modelCatalogRoutes(app, catalog);
   if (extensions) extensionRoutes(app, extensions);

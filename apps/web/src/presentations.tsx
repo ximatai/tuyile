@@ -52,6 +52,7 @@ import {
   type PresentationSummary,
 } from "@tuyile/contracts";
 import { ApiError, client } from "./api";
+import { CodexAccountDialog } from "./codex-connection";
 import { useSessionState } from "./session-state";
 import { PresentationLayers } from "./presentation-layers";
 import { PresentationDataDialog } from "./presentation-data-dialog";
@@ -377,6 +378,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     priorSources: string[] | null;
   }>();
   const [range, setRange] = useState<string[]>([]);
+  const [showCodex, setShowCodex] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const proofAdmission = useRef<AbortController | null>(null);
   const [proofWaiting, setProofWaiting] = useState(false);
@@ -1109,6 +1111,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           }
         >
           保存
+        </Button>
+        <Button
+          disabled={busy}
+          onClick={() =>
+            void run(async () => {
+              await save();
+              setShowCodex(true);
+            })
+          }
+        >
+          在 Codex 中继续
         </Button>
         <Select
           aria-label="导出格式"
@@ -2811,6 +2824,11 @@ ${details}`,
         )}
         <p>视觉稿、原生对象和讲者备注随 PPTX 导出。</p>
       </Modal>
+      <CodexAccountDialog
+        open={showCodex}
+        presentationId={id}
+        onClose={() => setShowCodex(false)}
+      />
       <Modal
         title="版本历史"
         width={900}
