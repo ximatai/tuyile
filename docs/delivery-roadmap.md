@@ -40,7 +40,7 @@
 
 ### 工程计划状态
 
-当前实施[整页视觉稿交付与可编辑化](presentation-delivery-protection-plan.md)。
+[整页视觉稿交付与可编辑化](presentation-delivery-protection-plan.md)已实现送审保护与局部可编辑化。已用真实对话与生图模型验证整稿，并在桌面版 PowerPoint 测试文本与内嵌图表编辑。图表样式的修复路径已在本地回归验证，真实模型复验与目标用户手改耗时仍待试点。
 
 [Agent 演示文稿工程计划](presentation-engineering-plan.md)的三个阶段已完成本地验证和独立复核。[演示文稿表达与交付质量](presentation-quality-plan.md)已完成本地合成与真实模型整稿验收，目标用户的纯手工改稿耗时待试点测量。外部 Agent 治理已提供项目活动记录和最近编辑撤销。Codex CLI 0.167.0 已在隔离的本机 HTTPS 环境验证工具发现、读写画布、合成生图与撤销令牌。目标部署环境的连通性及 Codex 桌面端仍待试点验收。
 

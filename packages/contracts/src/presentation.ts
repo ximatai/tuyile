@@ -84,18 +84,52 @@ const regionBox = z
   .refine(({ x, y, w, h }) => x + w <= 100 && y + h <= 100);
 const regionColor = z.string().regex(/^[0-9A-Fa-f]{6}$/);
 const regionBase = { box: regionBox, background: regionColor };
+const presentationChartAppearance = z.object({
+  axis: z
+    .object({
+      min: z.number().min(-1e15).max(1e15),
+      max: z.number().min(-1e15).max(1e15),
+      step: z.number().positive().max(1e15).optional(),
+    })
+    .refine(
+      ({ min, max, step }) => min < max && (!step || (max - min) / step <= 12),
+    )
+    .optional(),
+  unit: z.literal("percent-points").optional(),
+  decimals: z.number().int().min(0).max(3).optional(),
+  pointLabels: z.boolean().optional(),
+  seriesColor: regionColor.optional(),
+  lineWidth: z.number().min(1).max(6).optional(),
+});
+export type PresentationChartAppearance = z.infer<
+  typeof presentationChartAppearance
+>;
+const numericToken =
+  /^-?(?:\d{1,15}|\d{1,3}(?:,\d{3}){1,4})(?:\.\d{1,6})?(?:[ \t]*%)?$/u;
+const normalizeNumericText = (text: string) =>
+  text.normalize("NFKC").replace(/−/gu, "-");
+
 export const presentationNativeRegion = z.discriminatedUnion("kind", [
   z.object({
     ...regionBase,
     kind: z.literal("text"),
     text: plainText(240),
     color: regionColor,
-    fontSize: z.number().int().min(10).max(60),
+    fontSize: z.number().int().min(10).max(90),
+    align: z.enum(["left", "center", "right"]).optional(),
+    bold: z.boolean().optional(),
+    sourceValue: z
+      .string()
+      .max(36)
+      .transform(normalizeNumericText)
+      .pipe(z.string().regex(numericToken))
+      .optional(),
   }),
   z.object({
     ...regionBase,
     kind: z.literal("chart"),
     chart: presentationChart,
+    appearance: presentationChartAppearance.optional(),
   }),
 ]);
 export type PresentationNativeRegion = z.infer<typeof presentationNativeRegion>;
@@ -337,6 +371,7 @@ export interface PresentationJob {
   errorCode: string | null;
   draft: PresentationDraft | null;
   appliedRevision: number | null;
+  materialIds?: string[];
   preserveVisual?: boolean;
   rebuildVisual?: PresentationAgentInput["rebuildVisual"];
   scope?: string[];
@@ -424,24 +459,35 @@ export function presentationDraftProblems(
       (fallback && !reserved.has(fallback) ? fallback : undefined);
     const image =
       context.retainedImageId ?? (page ? retained.get(page) : undefined);
+    const deliverySource = page && retainedDelivery.get(page);
     if (
       image &&
       (slide.chart ||
         (slide.expression?.focus &&
           (slide.expression.focus.kind !== "visual" ||
-            slide.imageSourceId !== image)) ||
-        new Set([
-          ...slide.sourceIds.filter(
-            (id) =>
-              id !== slide.imageSourceId ||
-              slide.expression?.evidence.some((item) => item.sourceId === id),
-          ),
-          image,
-        ]).size > 16)
+            slide.imageSourceId !== image)))
     )
       problems.push(
-        `${location} · 此页保留原图。保留后最多 16 个来源，不能改为图表，visual 焦点须使用保留原图。`,
+        `${location} · 此页保留原图，不能改为图表，visual 焦点须使用保留原图。`,
       );
+    if (context.rebuildVisual !== "regions" && (image || deliverySource)) {
+      const adoptedSources = new Set(
+        slide.sourceIds.filter(
+          (id) =>
+            !image ||
+            id !== slide.imageSourceId ||
+            slide.expression?.evidence.some((item) => item.sourceId === id),
+        ),
+      );
+      if (image) adoptedSources.add(image);
+      if (deliverySource) adoptedSources.add(deliverySource);
+      else if (slide.deliveryText)
+        adoptedSources.add(slide.deliveryText.sourceId);
+      if (adoptedSources.size > 16)
+        problems.push(
+          `${location}.sourceIds · 计入保留的原图和送审核定文案后最多 16 个来源，请减少其他引用。`,
+        );
+    }
     if (
       context.rebuildVisual === "regions"
         ? !slide.nativeRegions || !validNativeRegions(slide, sources)
@@ -451,6 +497,15 @@ export function presentationDraftProblems(
         `${location}.nativeRegions · 仅局部可编辑化使用。区域应可容纳独立原生文本或已引用的原表图表且不可重叠。`,
       );
     if (context.rebuildVisual === "regions" && slide.nativeRegions) {
+      for (const [index, region] of slide.nativeRegions.entries()) {
+        if (
+          region.kind === "chart" &&
+          region.appearance?.pointLabels === undefined
+        )
+          problems.push(
+            `${location}.nativeRegions.${index}.appearance · 图表需要写明 pointLabels（可见点位数字则为 true，否则为 false）。同时填写能确认的纵轴、单位、精度和系列样式。`,
+          );
+      }
       const merged = mergePresentationRegions(
         context.target?.nativeRegions,
         slide.nativeRegions,
@@ -471,15 +526,6 @@ export function presentationDraftProblems(
         );
     }
 
-    const deliverySource = page && retainedDelivery.get(page);
-    if (
-      deliverySource &&
-      !slide.sourceIds.includes(deliverySource) &&
-      slide.sourceIds.length === 16
-    )
-      problems.push(
-        `${location}.sourceIds · 保留已核定文案材料后最多16项，请减少其他引用。`,
-      );
     if (!matchesDeliveryText(slide, sources))
       problems.push(
         `${location}.deliveryText · 须逐字摘录 sourceIds 中的一项文字材料。`,
@@ -638,6 +684,48 @@ function matchesDeliveryText(
   );
 }
 
+export function repeatedPresentationValues(
+  slide: Pick<
+    PresentationSlide,
+    "title" | "body" | "deliveryText" | "nativeRegions"
+  >,
+  regions: readonly PresentationNativeRegion[],
+) {
+  const valuesIn = (text: string): string[] => {
+    const matches = normalizeNumericText(text).match(
+      /(?<![\d.])-?(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?(?:[ \t]*%)?(?![\d.])/gu,
+    );
+    return (matches ?? []).map((value) => value.replace(/[, \t]/gu, ""));
+  };
+  const values = new Set(
+    regions.flatMap((region) =>
+      region.kind === "text" ? valuesIn(region.sourceValue ?? region.text) : [],
+    ),
+  );
+  const entries = [
+    { label: "标题", text: slide.title },
+    ...slide.body.map((text, index) => ({ label: `正文 ${index + 1}`, text })),
+    ...(slide.deliveryText
+      ? [{ label: "送审核定文案", text: slide.deliveryText.quote }]
+      : []),
+    ...(slide.nativeRegions ?? []).flatMap((region, index) =>
+      region.kind === "text" &&
+      !regions.some((proposal) => regionsOverlap(proposal.box, region.box))
+        ? [{ label: `现有可编辑区域 ${index + 1}`, text: region.text }]
+        : [],
+    ),
+  ];
+  return [...values].flatMap((value) => {
+    const mentions = entries.flatMap((entry) => {
+      const count = valuesIn(entry.text).filter(
+        (token) => token === value,
+      ).length;
+      return count ? [{ ...entry, count }] : [];
+    });
+    return mentions.length ? [{ value, mentions }] : [];
+  });
+}
+
 type RegionBox = PresentationNativeRegion["box"];
 
 function regionsOverlap(a: RegionBox, b: RegionBox) {
@@ -685,6 +773,19 @@ function validNativeRegions(
       return false;
     if (region.kind === "text") return true;
     if (region.box.w < 15 || region.box.h < 15) return false;
+    const axis = region.appearance?.axis;
+    if (axis) {
+      const rows = sources.get(region.chart.sourceId)?.rows;
+      const data = rows && readPresentationChart(region.chart, rows);
+      if (
+        !data ||
+        data.series.some(({ values }) =>
+          values.some((value) => value < axis.min || value > axis.max),
+        ) ||
+        (region.chart.type === "bar" && (axis.min > 0 || axis.max < 0))
+      )
+        return false;
+    }
     return validSlideChart(
       {
         layout: "chart-right",

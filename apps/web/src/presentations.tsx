@@ -34,6 +34,7 @@ import {
   describeSlideEvidence,
   hasProtectedPresentationVisual,
   hasDeliveryEvidence,
+  repeatedPresentationValues,
   slideEvidence,
   presentationChartDrawing,
   type PresentationVersionSummary,
@@ -51,6 +52,7 @@ import { PresentationDataDialog } from "./presentation-data-dialog";
 import { PresentationVisualDialog } from "./presentation-visual-dialog";
 import "./presentations.css";
 
+const instructionLimit = 4000;
 const imageUrl = (id: string) => `/api/images/assets/${id}/preview`;
 const roleLabels = {
   content: "内容配图",
@@ -184,6 +186,7 @@ function SlidePreview({
                 ...style,
                 color: "#" + element.color,
                 fontWeight: element.bold ? 700 : 400,
+                textAlign: element.align,
                 fontSize: `${(element.fontSize / 72 / presentationSize.width) * 100}cqw`,
               }}
             >
@@ -191,18 +194,21 @@ function SlidePreview({
             </div>
           );
         if (element.kind === "chart") {
+          const width = Math.round(w * 72);
+          const height = Math.round(h * 72);
           const drawing = presentationChartDrawing(
             element.data,
             element.type,
-            320,
-            250,
+            width,
+            height,
+            element.appearance,
           );
           const axis = drawing.axis;
           return (
             <svg
               key={index}
               style={style}
-              viewBox="0 0 320 250"
+              viewBox={`0 0 ${width} ${height}`}
               role="img"
               aria-label={element.data.series
                 .map((entry) => entry.name)
@@ -231,12 +237,25 @@ function SlidePreview({
                   points={line.points.map((point) => point.join(",")).join(" ")}
                   fill="none"
                   stroke={`#${line.color}`}
-                  strokeWidth={2}
+                  strokeWidth={drawing.lineWidth}
                 />
               ))}
-              {drawing.labels.map((item) => (
+              {drawing.ticks.map((item) => (
                 <text
-                  key={item.x}
+                  key={item.y}
+                  x={item.x}
+                  y={item.y}
+                  textAnchor="end"
+                  dominantBaseline="middle"
+                  fontSize={9}
+                  fill="#1F3852"
+                >
+                  {item.label}
+                </text>
+              ))}
+              {[...drawing.labels, ...drawing.pointLabels].map((item) => (
+                <text
+                  key={`${item.x}-${item.y}-${item.label}`}
                   x={item.x}
                   y={item.y}
                   textAnchor="middle"
@@ -569,6 +588,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const prepareRebuild = (
     slide: PresentationSlide,
     mode: "page" | "regions" | "check",
+    selectedSources = slide.sourceIds,
   ) => {
     const priorSources =
       rebuildTarget?.priorSources ??
@@ -580,7 +600,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     setReviewSlide(true);
     setPreserveVisual(false);
     setVision(false);
-    setSources(slide.sourceIds);
+    setSources(selectedSources);
     setInstruction(
       mode === "check"
         ? "核对视觉稿中的文字、数字、单位、图表和引用素材。"
@@ -644,6 +664,16 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       ? [{ slide, index }]
       : [],
   );
+  const repeatTarget =
+    candidate?.rebuildVisual === "regions"
+      ? document.slides.find((slide) => slide.id === candidate.slideId)
+      : undefined;
+  const repeatedValues = repeatTarget
+    ? repeatedPresentationValues(
+        repeatTarget,
+        candidate?.draft?.slides[0]?.nativeRegions ?? [],
+      )
+    : [];
   const historical = versionData.data?.document;
   const oldById = new Map(historical?.slides.map((slide) => [slide.id, slide]));
   const newById = new Map(document.slides.map((slide) => [slide.id, slide]));
@@ -887,12 +917,18 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           <Input.TextArea
             id="presentation-instruction"
             rows={4}
-            maxLength={4000}
+            maxLength={instructionLimit}
             value={instruction}
             onChange={(event) => setInstruction(event.target.value)}
             disabled={busy}
             placeholder="给谁讲、想讲清什么、有哪些资料需要保留？"
           />
+          {instruction.trim().length > instructionLimit && (
+            <Alert
+              type="warning"
+              title="合并后的修改要求超过 4,000 字，请精简后再提交。"
+            />
+          )}
           {document.materials.length > 0 && (
             <fieldset>
               <legend>本轮引用材料</legend>
@@ -1094,6 +1130,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             disabled={
               busy ||
               !instruction.trim() ||
+              instruction.trim().length > instructionLimit ||
               !!renderRepairProblem ||
               (!!rebuildTarget &&
                 (rebuildTarget.slideId !== target || !reviewSlide))
@@ -2110,6 +2147,47 @@ ${details}`,
             <strong>整稿主线　</strong>
             {proposed.narrative}
           </p>
+        )}
+        {repeatTarget && repeatedValues.length > 0 && (
+          <Alert
+            type="info"
+            title="此页可能还有同值引用"
+            description={
+              <ul>
+                {repeatedValues.map(({ value, mentions }) => (
+                  <li key={value}>
+                    {value} ·{" "}
+                    {mentions
+                      .map(({ label, count }) =>
+                        count > 1 ? `${label}（${count} 次）` : label,
+                      )
+                      .join("、")}
+                  </li>
+                ))}
+              </ul>
+            }
+            action={
+              <Button
+                disabled={
+                  busy || candidate?.revision !== load.data.revision || !!draft
+                }
+                onClick={() => {
+                  const candidateSources = candidate?.materialIds ?? [
+                    ...new Set([
+                      ...repeatTarget.sourceIds,
+                      ...(candidate?.draft?.slides[0]?.sourceIds ?? []),
+                    ]),
+                  ];
+                  prepareRebuild(repeatTarget, "regions", candidateSources);
+                  setInstruction(`${candidate?.instruction ?? ""}
+请也核对视觉稿中 ${repeatedValues.map((item) => item.value).join("、")} 的所有同值位置。只把语义、口径和统计期都相同的可见引用一起转为可编辑文字。保留字面相同但含义不同的值。`);
+                  setCandidate(undefined);
+                }}
+              >
+                把同值引用一起纳入
+              </Button>
+            }
+          />
         )}
         {candidate?.rebuildVisual === "check" &&
           candidate.draft?.visualFindings && (

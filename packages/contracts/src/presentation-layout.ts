@@ -11,6 +11,7 @@ import {
 import type {
   PresentationDocument,
   PresentationSlide,
+  PresentationChartAppearance,
 } from "./presentation.js";
 
 export const presentationSize = { width: 13.333333, height: 7.5 };
@@ -21,6 +22,7 @@ export type SlideElement =
   | {
       kind: "chart";
       type: "bar" | "line";
+      appearance?: PresentationChartAppearance;
       data: NonNullable<ReturnType<typeof readPresentationChart>>;
       box: SlideBox;
     }
@@ -31,6 +33,7 @@ export type SlideElement =
       fontSize: number;
       color: string;
       bold?: boolean;
+      align?: "left" | "center" | "right";
     };
 
 const textColumns = (text: string) =>
@@ -168,6 +171,8 @@ export function layoutPresentationSlide(
           text: region.text,
           fontSize: region.fontSize,
           color: region.color,
+          align: region.align,
+          bold: region.bold,
           box,
         });
       } else {
@@ -178,7 +183,13 @@ export function layoutPresentationSlide(
           source?.kind === "data" &&
           readPresentationChart(region.chart, source.rows);
         if (data)
-          elements.push({ kind: "chart", type: region.chart.type, data, box });
+          elements.push({
+            kind: "chart",
+            type: region.chart.type,
+            appearance: region.appearance,
+            data,
+            box,
+          });
       }
     }
     return { background: palette.light, elements };

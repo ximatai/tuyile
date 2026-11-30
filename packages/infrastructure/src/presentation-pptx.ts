@@ -64,6 +64,7 @@ export async function exportPresentationPptx(
           lang,
           color: element.color,
           bold: element.bold,
+          align: element.align,
           margin: 0,
           valign: "top",
           fit: "shrink",
@@ -71,6 +72,19 @@ export async function exportPresentationPptx(
         continue;
       }
       if (element.kind === "chart") {
+        const appearance = element.appearance;
+        const decimalPart =
+          appearance?.decimals === undefined
+            ? ".######"
+            : appearance.decimals > 0
+              ? "." + "0".repeat(appearance.decimals)
+              : "";
+        const numberFormat =
+          appearance?.decimals !== undefined ||
+          appearance?.unit === "percent-points" ||
+          appearance?.pointLabels
+            ? `0${decimalPart}${appearance.unit === "percent-points" ? '"%"' : ""}`
+            : undefined;
         slide.addChart(
           element.type === "bar"
             ? presentation.ChartType.bar
@@ -83,7 +97,27 @@ export async function exportPresentationPptx(
           {
             ...element.box,
             barDir: "col",
-            chartColors,
+            chartColors: appearance?.seriesColor
+              ? [
+                  appearance.seriesColor,
+                  ...chartColors.slice(1, element.data.series.length),
+                ]
+              : chartColors,
+            ...(appearance?.axis && {
+              valAxisMinVal: appearance.axis.min,
+              valAxisMaxVal: appearance.axis.max,
+              valAxisMajorUnit: appearance.axis.step,
+            }),
+            ...(numberFormat && {
+              valAxisLabelFormatCode: numberFormat,
+              dataLabelFormatCode: numberFormat,
+            }),
+            ...(appearance?.pointLabels && {
+              showValue: true,
+              dataLabelPosition: element.type === "bar" ? "inEnd" : "t",
+              dataLabelFontSize: 10,
+            }),
+            ...(appearance?.lineWidth && { lineSize: appearance.lineWidth }),
             showLegend: element.data.series.length > 1,
             legendPos: "b",
             showTitle: false,

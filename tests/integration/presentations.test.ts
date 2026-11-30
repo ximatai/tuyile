@@ -704,9 +704,9 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     label: "维修台账",
     kind: "data" as const,
     rows: [
-      ["季度", "维修（件）"],
-      ["Q1", "164"],
-      ["Q2", "183"],
+      ["季度", "出库率（%）"],
+      ["Q1", "92.1"],
+      ["Q2", "96.4"],
     ],
   };
   const cover = {
@@ -722,7 +722,7 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     id: reportId,
     x: 650,
     y: 0,
-    title: "维修从164件升到183件",
+    title: "出库率达到96.4%",
     layout: "chart-right" as const,
     body: ["数据使用维修台账"],
     sourceIds: [sourceId],
@@ -779,7 +779,7 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     ...base,
     requestKey: randomUUID(),
   });
-  expect(draft.finalPrompt).toContain('"values":[164,183]');
+  expect(draft.finalPrompt).toContain('"values":[92.1,96.4]');
   expect(draft.presentation?.visualKind).toBe("full-page");
   await fixture.worker();
   for (const task of [front, draft, competing])
@@ -861,21 +861,43 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     {
       kind: "chart",
       box: { x: 54, y: 32, w: 40, h: 48 },
-      chart: report.chart,
+      chart: { ...report.chart, type: "bar" },
       background: "FFFFFF",
+      appearance: {
+        axis: { min: 0, max: 100, step: 20 },
+        unit: "percent-points",
+        pointLabels: true,
+        seriesColor: "113355",
+        lineWidth: 2.5,
+      },
     },
   ];
   const job = await agent.claim([]);
   let renderAttached = false;
+  let calls = 0;
   await new PlanningExecutor(agent, {
     complete: async (_config, messages, _budget, _signal, images = []) => {
       renderAttached = images.some(
         (item) => item.assetId === "current-page-render",
       );
       expect(JSON.parse(messages[1].content).rebuildVisual).toBe("regions");
+      calls++;
+      if (calls > 1) expect(messages.at(-1)?.content).toContain("pointLabels");
       return {
         text: JSON.stringify({
-          slides: [{ ...report, originId: report.id, nativeRegions }],
+          slides: [
+            {
+              ...report,
+              originId: report.id,
+              nativeRegions:
+                calls === 1
+                  ? nativeRegions.map((region) => ({
+                      ...region,
+                      appearance: undefined,
+                    }))
+                  : nativeRegions,
+            },
+          ],
         }),
         inputTokens: 2,
         outputTokens: 2,
@@ -883,6 +905,7 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     },
   }).execute(job!, new AbortController().signal);
   expect(renderAttached).toBe(true);
+  expect(calls).toBe(2);
   const after = await presentations.apply(principal, deck.id, queued.id);
   expect(after.document.slides[0]).toEqual(visual.document.slides[0]);
   expect(after.document.slides[1]).toMatchObject({
@@ -901,7 +924,13 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
     /^ppt\/charts\/chart\d+\.xml$/u.test(name),
   )!;
   expect(chartPath).toBeTruthy();
-  expect(strFromU8(exported[chartPath])).toContain("183");
+  const chartXml = strFromU8(exported[chartPath]);
+  expect(chartXml).toContain("<c:v>96.4</c:v>");
+  expect(chartXml).toContain('<c:min val="0"/>');
+  expect(chartXml).toContain('<c:max val="100"/>');
+  expect(chartXml).toContain('<c:showVal val="1"/>');
+  expect(chartXml).toContain("0.######&quot;%&quot;");
+  expect(chartXml).toContain('<c:dLblPos val="inEnd"/>');
 
   const textRegion = {
     kind: "text",

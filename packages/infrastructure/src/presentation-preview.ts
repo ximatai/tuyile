@@ -86,6 +86,7 @@ export async function inspectPresentationPreview(
         element.type,
         box.w,
         box.h,
+        element.appearance,
       );
       const axis = drawing.axis;
       const marks = [
@@ -96,9 +97,13 @@ export async function inspectPresentationPreview(
         ),
         ...drawing.lines.map(
           (line) =>
-            `<polyline points="${line.points.map((point) => point.join(",")).join(" ")}" fill="none" stroke="#${line.color}" stroke-width="2"/>`,
+            `<polyline points="${line.points.map((point) => point.join(",")).join(" ")}" fill="none" stroke="#${line.color}" stroke-width="${drawing.lineWidth}"/>`,
         ),
-        ...drawing.labels.map(
+        ...drawing.ticks.map(
+          (item) =>
+            `<text x="${item.x}" y="${item.y}" text-anchor="end" dominant-baseline="middle" font-size="9" fill="#1F3852">${xml(item.label)}</text>`,
+        ),
+        ...[...drawing.labels, ...drawing.pointLabels].map(
           (item) =>
             `<text x="${item.x}" y="${item.y}" text-anchor="middle" font-size="10" fill="#1F3852">${xml(item.label)}</text>`,
         ),
@@ -145,15 +150,23 @@ export async function inspectPresentationPreview(
     if (paintedHeight > box.h) issues.push({ code: "text-clipped", excerpt });
     else if (fontSize < element.fontSize * 0.85)
       issues.push({ code: "text-shrunk", excerpt });
+    const anchor =
+      element.align === "center"
+        ? "middle"
+        : element.align === "right"
+          ? "end"
+          : "start";
+    const textX =
+      anchor === "middle" ? box.w / 2 : anchor === "end" ? box.w : 0;
     const rows = lines
       .map(
         (line, index) =>
-          `<tspan x="0" y="${fontSize + Math.round(fontSize * index * 1.16)}">${xml(line)}</tspan>`,
+          `<tspan x="${textX}" y="${fontSize + Math.round(fontSize * index * 1.16)}">${xml(line)}</tspan>`,
       )
       .join("");
     layers.push({
       input: Buffer.from(
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}"><text font-family="Noto Sans CJK SC, sans-serif" font-size="${fontSize}" font-weight="${element.bold ? 700 : 400}" fill="#${element.color}">${rows}</text></svg>`,
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}"><text font-family="Noto Sans CJK SC, sans-serif" font-size="${fontSize}" text-anchor="${anchor}" font-weight="${element.bold ? 700 : 400}" fill="#${element.color}">${rows}</text></svg>`,
       ),
       left: box.x,
       top: box.y,

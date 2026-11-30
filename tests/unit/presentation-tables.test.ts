@@ -59,3 +59,172 @@ it("lays out concise points separately and keeps a wide image outside the copy c
   }
   expect(illustration.box.w).toBeGreaterThan(6);
 });
+
+it("preserves percentage-point labels and axis bounds in a converted chart", async () => {
+  const { presentationChartDrawing } = await import("@tuyile/contracts");
+  const drawing = presentationChartDrawing(
+    {
+      labels: ["1月", "6月"],
+      series: [{ name: "准时率", values: [92.1, 96.4] }],
+    },
+    "line",
+    330,
+    220,
+    {
+      axis: { min: 90, max: 100, step: 2 },
+      unit: "percent-points",
+      decimals: 1,
+      pointLabels: true,
+      seriesColor: "113355",
+      lineWidth: 2.5,
+    },
+  );
+  expect(drawing.ticks.map((tick) => tick.label)).toEqual([
+    "90.0%",
+    "92.0%",
+    "94.0%",
+    "96.0%",
+    "98.0%",
+    "100.0%",
+  ]);
+  expect(drawing.pointLabels.map((tick) => tick.label)).toEqual([
+    "92.1%",
+    "96.4%",
+  ]);
+  expect(drawing.lines[0].color).toBe("113355");
+});
+
+it("finds the original percentage in canonical title and body when replacing the value", async () => {
+  const { repeatedPresentationValues } = await import("@tuyile/contracts");
+  const slide = {
+    title: "6月准时率 96.4%",
+    body: ["历史实绩 96.4％，复核值 96.4%", "未来门槛 97%", "其他 196.4%"],
+  };
+  expect(
+    repeatedPresentationValues(slide, [
+      {
+        kind: "text",
+        box: { x: 55, y: 30, w: 35, h: 15 },
+        background: "FFF0C8",
+        text: "97.0%",
+        color: "000000",
+        fontSize: 60,
+        align: "center",
+        bold: true,
+        sourceValue: "96.4%",
+      },
+    ]),
+  ).toEqual([
+    {
+      value: "96.4%",
+      mentions: [
+        { label: "标题", text: slide.title, count: 1 },
+        { label: "正文 1", text: slide.body[0], count: 2 },
+      ],
+    },
+  ]);
+});
+
+it("fits percent ticks in small charts and aligns labels over their own bars", async () => {
+  const { presentationChartDrawing } = await import("@tuyile/contracts");
+  const data = {
+    labels: ["1月"],
+    series: [
+      { name: "A", values: [92.1] },
+      { name: "B", values: [92.2] },
+    ],
+  };
+  const appearance = {
+    axis: { min: 90, max: 100, step: 2 },
+    unit: "percent-points" as const,
+    decimals: 1,
+    pointLabels: true,
+  };
+  const small = presentationChartDrawing(data, "bar", 144, 81, appearance);
+  expect(small.ticks.at(-1)).toMatchObject({ label: "100.0%" });
+  expect(small.ticks.at(-1)!.x).toBeGreaterThanOrEqual(36);
+  const chart = presentationChartDrawing(data, "bar", 360, 220, appearance);
+  expect(chart.pointLabels.map(({ label }) => label)).toEqual([
+    "92.1%",
+    "92.2%",
+  ]);
+  for (const [index, mark] of chart.pointLabels.entries()) {
+    const bar = chart.bars[index];
+    expect(mark.x).toBeCloseTo(bar.x + bar.width / 2);
+  }
+});
+
+it("matches grouped numbers and percentage spacing without treating the thousands group as a value", async () => {
+  const { repeatedPresentationValues, presentationNativeRegion } =
+    await import("@tuyile/contracts");
+  const region = presentationNativeRegion.parse({
+    kind: "text",
+    box: { x: 55, y: 30, w: 35, h: 15 },
+    background: "FFF0C8",
+    text: "1,300",
+    color: "000000",
+    fontSize: 60,
+    sourceValue: "1,200",
+  });
+  if (region.kind !== "text") throw new Error("Expected a text region");
+  expect(
+    repeatedPresentationValues(
+      {
+        title: "其中另有 200 个入口",
+        body: ["合计1200台", "原表 1,200 台"],
+      },
+      [region],
+    ),
+  ).toEqual([
+    {
+      value: "1200",
+      mentions: [
+        { label: "正文 1", text: "合计1200台", count: 1 },
+        { label: "正文 2", text: "原表 1,200 台", count: 1 },
+      ],
+    },
+  ]);
+  expect(
+    repeatedPresentationValues({ title: "达标 96.4 %", body: [] }, [
+      { ...region, kind: "text", sourceValue: "96.4%" },
+    ]),
+  ).toEqual([
+    {
+      value: "96.4%",
+      mentions: [{ label: "标题", text: "达标 96.4 %", count: 1 }],
+    },
+  ]);
+});
+
+it("counts both protected sources before a slide revision can be adopted", async () => {
+  const { presentationDraftProblems } = await import("@tuyile/contracts");
+  const ids = Array.from(
+    { length: 18 },
+    (_, index) => `10000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+  );
+  const [originId, imageId, quoteId, ...sourceIds] = ids;
+  const slide = {
+    originId,
+    title: "开展试点",
+    body: ["待审批"],
+    layout: "text" as const,
+    sourceIds,
+  };
+  const context = {
+    target: { id: originId },
+    retainedImages: [{ slideId: originId, imageId }],
+    retainedDeliverySources: [{ slideId: originId, sourceId: quoteId }],
+    materials: sourceIds.map((id) => ({ id, kind: "text" as const })),
+  };
+  expect(presentationDraftProblems({ slides: [slide] }, context)).toEqual([
+    expect.stringContaining("最多 16 个来源"),
+  ]);
+  expect(
+    presentationDraftProblems(
+      {
+        slides: [{ ...slide, sourceIds: sourceIds.slice(1) }],
+      },
+      context,
+    ),
+  ).toEqual([]);
+});
