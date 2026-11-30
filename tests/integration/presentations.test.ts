@@ -627,3 +627,65 @@ it("checks a saved render and reworks one page without touching locked neighbors
       .pages[1],
   ).toMatchObject({ status: "rendered", issues: [] });
 });
+
+it("tells the real planning contract which evidence field exceeded its limit", async () => {
+  const { principal } = fixture;
+  const deck = await presentations.create(principal, "结构化证据修复");
+  const sourceId = randomUUID();
+  const current = await presentations.save(principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [
+      {
+        id: sourceId,
+        kind: "text",
+        label: "资料",
+        text: "批准小范围试点。",
+        x: 0,
+        y: 0,
+      },
+    ],
+    slides: [],
+  });
+  const job = await presentations.submit(principal, deck.id, {
+    revision: current.revision,
+    requestKey: randomUUID(),
+    instruction: "解释试点决定。",
+    materialIds: [sourceId],
+  });
+  const work = await agent.claim([]);
+  const budgets: number[] = [];
+  const repairPrompts: string[] = [];
+  await new PlanningExecutor(agent, {
+    complete: async (_config, messages, budget) => {
+      budgets.push(budget);
+      if (budgets.length > 1) repairPrompts.push(messages.at(-1)!.content);
+      const quote = { kind: "quote", sourceId, quote: "批准小范围试点。" };
+      return {
+        text: JSON.stringify({
+          slides: [
+            {
+              title: "批准小范围试点",
+              layout: "text",
+              body: [],
+              sourceIds: [sourceId],
+              expression: {
+                purpose: "decision",
+                evidence: Array(budgets.length === 1 ? 9 : 1).fill(quote),
+              },
+            },
+          ],
+        }),
+        inputTokens: 2,
+        outputTokens: 12,
+      };
+    },
+  }).execute(work!, new AbortController().signal);
+  expect(repairPrompts).toEqual([
+    expect.stringMatching(/slides\.0\.expression\.evidence.*<=8/u),
+  ]);
+  expect(budgets[1]).toBe(budgets[0] * 2 - 12);
+  expect((await presentations.jobs(principal, deck.id))[0]).toMatchObject({
+    id: job.id,
+    state: "succeeded",
+  });
+});

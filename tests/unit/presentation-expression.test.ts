@@ -162,3 +162,94 @@ it("keeps a bilingual one-line screenshot caption in the wide visual layout", ()
     )?.box.y,
   ).toBeGreaterThan(6);
 });
+
+it("keeps the main screenshot's evidence scope as editable slide text", () => {
+  const slide = {
+    ...document.slides[0],
+    layout: "image-right" as const,
+    imageSourceId: imageId,
+    sourceIds: [imageId, evidenceId],
+    body: ["选择场地，点击 Create hold。"],
+    expression: {
+      purpose: "orient" as const,
+      evidence: [
+        {
+          kind: "image" as const,
+          sourceId: imageId,
+          scope: "截图展示到 Create hold 入口。",
+          followUpSourceId: evidenceId,
+          followUpScope: "保存、发布和交接见值班手册。",
+        },
+      ],
+      focus: { kind: "visual" as const },
+    },
+  };
+  const screenshot = {
+    id: imageId,
+    assetId: imageId,
+    kind: "image" as const,
+    label: "已选场地界面",
+    x: 0,
+    y: 0,
+  };
+  const manual = {
+    id: evidenceId,
+    kind: "text" as const,
+    label: "值班手册",
+    text: "管理员核对后发布校内通知。",
+    x: 0,
+    y: 0,
+  };
+  const workspace = presentationDocument.parse({
+    schemaVersion: 1,
+    slides: [slide],
+    materials: [screenshot, manual],
+  });
+  const input = presentationPageRenderInput(workspace, slide, 2);
+  expect(input.materials).toEqual([screenshot, manual]);
+  const elements = layoutPresentationSlide(slide, 2, input).elements;
+  expect(elements).toContainEqual(
+    expect.objectContaining({
+      kind: "text",
+      text: "图示范围：截图展示到 Create hold 入口。\n后续：保存、发布和交接见值班手册。 · 值班手册",
+    }),
+  );
+  expect(describeSlideEvidence(slide.expression, workspace.materials)).toEqual([
+    "已选场地界面 · 截图展示到 Create hold 入口。 · 保存、发布和交接见值班手册。 · 后续依据：值班手册",
+  ]);
+  const forged = { ...slide, sourceIds: [imageId] };
+  expect(
+    presentationDocument.safeParse({ ...workspace, slides: [forged] }).success,
+  ).toBe(false);
+  const legacy = {
+    ...slide,
+    body: [],
+    expression: {
+      ...slide.expression,
+      evidence: [{ ...slide.expression.evidence[0], followUpScope: undefined }],
+    },
+  };
+  const prior = presentationDocument.parse({ ...workspace, slides: [legacy] });
+  const priorElements = layoutPresentationSlide(
+    prior.slides[0],
+    2,
+    prior,
+  ).elements;
+  const priorCaption = priorElements.find(
+    (element) =>
+      element.kind === "text" && element.text.includes("后续依据：值班手册"),
+  );
+  const priorPicture = priorElements.find(
+    (element) => element.kind === "image",
+  );
+  expect(priorCaption).toBeDefined();
+  expect(priorPicture!.box.y + priorPicture!.box.h).toBeLessThan(
+    priorCaption!.box.y,
+  );
+  expect(
+    draftMatchesPresentationSources(
+      { slides: [legacy] },
+      { materials: prior.materials },
+    ),
+  ).toBe(false);
+});

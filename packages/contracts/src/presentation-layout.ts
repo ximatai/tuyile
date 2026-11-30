@@ -1,4 +1,7 @@
-import { readExpressionCell } from "./presentation-expression.js";
+import {
+  mainImageEvidence,
+  readExpressionCell,
+} from "./presentation-expression.js";
 import { readPresentationChart } from "./presentation.js";
 import type {
   PresentationDocument,
@@ -69,9 +72,24 @@ export function layoutPresentationSlide(
   const dark = cover || section;
   const image = slide.imageSourceId;
   const chart = slide.chart;
+  const imageEvidence = mainImageEvidence(slide);
+  const imageScope =
+    slide.layout === "image-right" ? imageEvidence?.scope : undefined;
+  const followUpSource = design?.materials.find(
+    (material) => material.id === imageEvidence?.followUpSourceId,
+  );
+  const labelCharacters = followUpSource && [
+    ...followUpSource.label.replace(/\s+/g, " "),
+  ];
+  const followUpLabel =
+    labelCharacters &&
+    (labelCharacters.length > 14
+      ? labelCharacters.slice(0, 13).join("") + "…"
+      : labelCharacters.join(""));
+  const followUpScope = imageEvidence?.followUpScope;
   const wideVisual =
     slide.expression?.focus?.kind === "visual" &&
-    slide.body.length <= 2 &&
+    slide.body.length <= (imageScope ? 1 : 2) &&
     slide.body.every(
       (line) =>
         !line.includes("\n") &&
@@ -87,7 +105,12 @@ export function layoutPresentationSlide(
       box: cover
         ? { x: 6.8, y: 0.6, w: 5.75, h: 6.3 }
         : wideVisual
-          ? { x: 0.78, y: 1.76, w: 11.7, h: slide.body.length ? 4.35 : 4.95 }
+          ? {
+              x: 0.78,
+              y: 1.76,
+              w: 11.7,
+              h: slide.body.length || imageScope ? 4.35 : 4.95,
+            }
           : { x: 6.1, y: 1.76, w: 6.45, h: 4.7 },
     });
   }
@@ -152,7 +175,7 @@ export function layoutPresentationSlide(
     elements.push({
       kind: "text",
       text: slide.body.join("\n"),
-      box: visualCaption,
+      box: imageScope ? { ...visualCaption, y: 6.18, h: 0.37 } : visualCaption,
       fontSize: visualCaptionSize,
       color,
     });
@@ -183,6 +206,20 @@ export function layoutPresentationSlide(
       color,
     });
   }
+  if (imageScope)
+    elements.push({
+      kind: "text",
+      text: followUpLabel
+        ? followUpScope
+          ? `图示范围：${imageScope}\n后续：${followUpScope} · ${followUpLabel}`
+          : `图示范围：${imageScope} · 后续依据：${followUpLabel}`
+        : imageScope,
+      box: followUpSource
+        ? { x: 0.78, y: 6.57, w: 11.7, h: 0.43 }
+        : { x: 0.78, y: 6.65, w: 11.7, h: 0.27 },
+      fontSize: followUpSource ? 12 : 13,
+      color: palette.secondary,
+    });
   elements.push({
     kind: "text",
     text: String(page),

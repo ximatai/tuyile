@@ -1,7 +1,7 @@
 import {
   agentPlan,
-  draftMatchesPresentationSources,
   presentationDraft,
+  presentationDraftProblems,
   presentationPlanningContext,
 } from "@tuyile/contracts";
 import {
@@ -34,7 +34,11 @@ export class PlanningExecutor {
         if (signal.aborted) throw new Error("PLANNING_INTERRUPTED");
         const size = messages.reduce((n, m) => n + m.content.length, 0);
         characters += size;
-        const dispatch = await this.service.dispatch(work, 0, characters);
+        const dispatch = await this.service.dispatch(
+          work,
+          context && repaired ? Number.MAX_SAFE_INTEGER : 0,
+          characters,
+        );
         let reply;
         try {
           reply = await this.provider.complete(
@@ -81,15 +85,25 @@ export class PlanningExecutor {
         } catch {
           decoded = undefined;
         }
+        let repairDetail = "";
         if (context) {
           const draft = presentationDraft.safeParse(decoded);
-          if (
-            draft.success &&
-            draftMatchesPresentationSources(draft.data, context)
-          ) {
+          const problems = draft.success
+            ? presentationDraftProblems(draft.data, context)
+            : [];
+          if (draft.success && !problems.length) {
             await this.service.finishPresentation(work, draft.data);
             return;
           }
+          repairDetail = draft.success
+            ? problems.slice(0, 8).join("\n")
+            : draft.error.issues
+                .slice(0, 8)
+                .map(
+                  (issue) =>
+                    `${issue.path.join(".") || "根对象"} · ${issue.message}`,
+                )
+                .join("\n");
         } else {
           const parsed = agentPlan.safeParse(decoded);
           if (parsed.success) {
@@ -105,7 +119,7 @@ export class PlanningExecutor {
           {
             role: "user",
             content: context
-              ? "上次结果违反版式、有效素材引用或页数约束。按原始要求修正 JSON，只返回方案。"
+              ? `按以下校验结果修复上一份方案，保留其余已经符合要求的文案和证据。slides 下标从 0 起算。按原始要求只返回完整 JSON。\n${repairDetail}`
               : "上次结果不符合指定 JSON 结构。只修复格式和字段，保留需求，不增加图片上限或执行权限。",
           },
         ];

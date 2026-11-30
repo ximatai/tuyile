@@ -1139,9 +1139,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                   ...(slide.expression && {
                                     expression: {
                                       ...slide.expression,
-                                      evidence:
-                                        slide.expression.evidence.filter(
-                                          (item) => item.sourceId !== id,
+                                      evidence: slide.expression.evidence
+                                        .filter((item) => item.sourceId !== id)
+                                        .map((item) =>
+                                          item.kind === "image" &&
+                                          item.followUpSourceId === id
+                                            ? {
+                                                ...item,
+                                                followUpSourceId: undefined,
+                                                followUpScope: undefined,
+                                              }
+                                            : item,
                                         ),
                                       ...((slide.imageSourceId === id ||
                                         (slide.expression.focus?.kind ===

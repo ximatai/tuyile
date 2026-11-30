@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
+  mainImageEvidence,
   matchesSlideExpression,
   slideExpression,
+  slideExpressionProblem,
 } from "./presentation-expression.js";
 
 export const presentationLayouts = [
@@ -251,23 +253,34 @@ export function draftMatchesPresentationSources(
   draft: PresentationDraft,
   context: z.infer<typeof presentationPlanningContext>,
 ) {
-  if (context.target && draft.slides.length !== 1) return false;
+  return presentationDraftProblems(draft, context).length === 0;
+}
+
+export function presentationDraftProblems(
+  draft: PresentationDraft,
+  context: z.infer<typeof presentationPlanningContext>,
+) {
+  const problems: string[] = [];
+  if (context.target && draft.slides.length !== 1)
+    problems.push("slides · 单页修订应恰好返回一页。");
   const sources = new Map(context.materials.map((item) => [item.id, item]));
   const origins = draft.slides.flatMap((slide) =>
     slide.originId ? [slide.originId] : [],
   );
   const allowedOrigins = context.allowedOrigins ?? context.scope;
+  if (draft.slides.length > (context.maxSlides ?? 30))
+    problems.push(`slides · 最多返回 ${context.maxSlides ?? 30} 页。`);
   if (
-    draft.slides.length > (context.maxSlides ?? 30) ||
     new Set(origins).size !== origins.length ||
     (allowedOrigins && origins.some((id) => !allowedOrigins.includes(id)))
   )
-    return false;
+    problems.push("slides.originId · 必须来自 allowedOrigins，且不能重复。");
   const reserved = new Set(origins);
   const retained = new Map(
     context.retainedImages?.map((image) => [image.slideId, image.imageId]),
   );
-  return draft.slides.every((slide, index) => {
+  for (const [index, slide] of draft.slides.entries()) {
+    const location = `slides.${index}`;
     const fallback = context.fallbackOrigins
       ? context.scope?.[index]
       : undefined;
@@ -276,32 +289,47 @@ export function draftMatchesPresentationSources(
       (fallback && !reserved.has(fallback) ? fallback : undefined);
     const image =
       context.retainedImageId ?? (page ? retained.get(page) : undefined);
-    return (
-      (!image ||
-        (!slide.chart &&
-          (!slide.expression?.focus ||
-            (slide.expression.focus.kind === "visual" &&
-              slide.imageSourceId === image)) &&
-          new Set([
-            ...slide.sourceIds.filter(
-              (id) =>
-                id !== slide.imageSourceId ||
-                slide.expression?.evidence.some((item) => item.sourceId === id),
-            ),
-            image,
-          ]).size <= 16)) &&
-      validSlideChart(slide, sources) &&
-      matchesSlideExpression(slide, sources) &&
-      slide.sourceIds.every((source) => sources.has(source)) &&
-      (slide.layout !== "image-right" || !!slide.imageSourceId) &&
-      (!slide.imageSourceId ||
-        (["cover", "image-right"].includes(slide.layout) &&
-          slide.sourceIds.includes(slide.imageSourceId) &&
-          sources.get(slide.imageSourceId)?.kind === "image" &&
-          (!sources.get(slide.imageSourceId)?.role ||
-            sources.get(slide.imageSourceId)?.role === "content")))
-    );
-  });
+    if (
+      image &&
+      (slide.chart ||
+        (slide.expression?.focus &&
+          (slide.expression.focus.kind !== "visual" ||
+            slide.imageSourceId !== image)) ||
+        new Set([
+          ...slide.sourceIds.filter(
+            (id) =>
+              id !== slide.imageSourceId ||
+              slide.expression?.evidence.some((item) => item.sourceId === id),
+          ),
+          image,
+        ]).size > 16)
+    )
+      problems.push(
+        `${location} · 此页保留原图。保留后最多 16 个来源，不能改为图表，visual 焦点须使用保留原图。`,
+      );
+    if (!validSlideChart(slide, sources))
+      problems.push(
+        `${location}.chart · 图表须选用授权表格中的有效数值列并列入 sourceIds。`,
+      );
+    const expressionProblem = slideExpressionProblem(slide, sources, true);
+    if (expressionProblem)
+      problems.push(`${location}.expression.${expressionProblem}`);
+    if (slide.sourceIds.some((source) => !sources.has(source)))
+      problems.push(`${location}.sourceIds · 只能引用 materials 中的素材 ID。`);
+    if (
+      (slide.layout === "image-right" && !slide.imageSourceId) ||
+      (slide.imageSourceId &&
+        (!["cover", "image-right"].includes(slide.layout) ||
+          !slide.sourceIds.includes(slide.imageSourceId) ||
+          sources.get(slide.imageSourceId)?.kind !== "image" ||
+          (sources.get(slide.imageSourceId)?.role &&
+            sources.get(slide.imageSourceId)?.role !== "content")))
+    )
+      problems.push(
+        `${location}.imageSourceId · 图片只用于 cover 或 image-right，使用 sourceIds 中的内容图。image-right 必须有图。`,
+      );
+  }
+  return problems;
 }
 
 export const presentationRenderInput = z.object({
@@ -344,18 +372,21 @@ export function presentationPageRenderInput(
   const data = new Set(
     focus?.kind === "metrics" ? focus.cells.map((cell) => cell.sourceId) : [],
   );
+  const followUp = mainImageEvidence(slide)?.followUpSourceId;
   return {
     slide,
     page,
     style: document.style,
-    materials: document.materials.filter((item) =>
-      item.kind === "data"
-        ? data.has(item.id) || slide.chart?.sourceId === item.id
-        : item.kind === "image" &&
-          (slide.imageSourceId === item.id ||
-            (slide.layout !== "cover" &&
-              (item.role === "header" || item.role === "footer"))),
-    ),
+    materials: document.materials.filter((item) => {
+      if (item.kind === "text") return item.id === followUp;
+      if (item.kind === "data")
+        return data.has(item.id) || slide.chart?.sourceId === item.id;
+      return (
+        slide.imageSourceId === item.id ||
+        (slide.layout !== "cover" &&
+          (item.role === "header" || item.role === "footer"))
+      );
+    }),
   };
 }
 
