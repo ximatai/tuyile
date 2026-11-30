@@ -79,10 +79,18 @@ test("compose a native PPTX from the independent presentation canvas", async ({
   await expect(rail.locator(".presentation-thumb").first()).toContainText(
     "合成工具介绍",
   );
+  const reordered = page.waitForResponse(
+    (r) =>
+      r.request().method() === "POST" &&
+      new URL(r.url()).pathname === `/api${new URL(page.url()).pathname}` &&
+      r.ok(),
+  );
   await rail
     .locator(".presentation-thumb")
     .last()
     .dragTo(rail.getByRole("button", { name: "插入为第 1 页" }));
+  await reordered;
+  await page.reload();
   await expect(rail.locator(".presentation-thumb span")).toHaveText(previous);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出 PPTX" }).click();
@@ -482,17 +490,55 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
   await page
     .getByRole("button", { name: "采用为整页视觉稿", exact: true })
     .click();
-  await page.getByRole("button", { name: "局部转为可编辑" }).click();
-  await page
-    .getByRole("textbox", { name: "汇报目标或修改要求" })
-    .fill("抽取指标文字图层");
+  const film = page.getByRole("region", { name: "整稿页序" });
+  const sample = film.locator(".presentation-thumb").last();
+  const other = film.locator(".presentation-thumb").first();
+  await sample.click();
+  const frame = await page.locator(".presentation-selection").boundingBox();
+  expect(frame).toBeTruthy();
+  await page.mouse.move(
+    frame!.x + frame!.width * 0.44,
+    frame!.y + frame!.height * 0.42,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    frame!.x + frame!.width * 0.1,
+    frame!.y + frame!.height * 0.24,
+    { steps: 6 },
+  );
+  await page.mouse.up();
+  const agentText = page.getByRole("textbox", { name: "汇报目标或修改要求" });
+  await agentText.fill("抽取指标文字图层");
+  const req = page.waitForRequest(
+    (r) => r.url().endsWith("/jobs") && r.method() === "POST",
+  );
   await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  const body = (await req).postDataJSON();
+  expect(body).toMatchObject({
+    rebuildVisual: "regions",
+    selection: { w: expect.any(Number) },
+  });
+  expect(body.selection.x).toBeCloseTo(10, 0);
+  await other.click();
+  await agentText.fill("另一页未提交的输入");
+  await expect(sample).toContainText("候选待审");
+  await expect(other).toHaveAttribute("aria-current", "page");
+  await expect(agentText).toHaveValue("另一页未提交的输入");
+  await sample.click();
   await page
     .locator(".presentation-job")
     .filter({ hasText: "抽取指标文字图层" })
     .getByRole("button", { name: "查看方案" })
     .click();
   await page.getByRole("button", { name: "采用方案" }).click();
+  await page.getByRole("textbox", { name: "图层文字" }).fill("分屏修订");
+  await other.click();
+  await expect(agentText).toHaveValue("另一页未提交的输入");
+  await sample.click();
+  await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
+    "分屏修订",
+  );
+  await page.getByRole("button", { name: "返回画布" }).click();
   await page.getByRole("button", { name: "编排本页图层" }).click();
   const layers = page.getByRole("dialog", { name: "编排本页图层" });
   await layers.getByRole("textbox", { name: "图层文字" }).fill("审定指标");
@@ -607,4 +653,30 @@ test("inserts an independent page draft and saves undo without removing the sour
   await page.reload();
   await expect(page.getByRole("button", { name: "加入整稿…" })).toBeVisible();
   await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+  await page.getByRole("button", { name: "加入整稿…" }).click();
+  await strip.getByRole("button", { name: "插入为第 1 页" }).click();
+  await page.getByRole("button", { name: "预览整稿" }).click();
+  const preview = page.getByRole("dialog", { name: /整稿预览/ });
+  await expect(preview.locator("figcaption")).toContainText("样张.png");
+  const endpoint = "/api" + new URL(page.url()).pathname;
+  const snap = await (await page.request.get(endpoint)).json();
+  const session = await (await page.request.get("/api/auth/me")).json();
+  expect(
+    (
+      await page.request.post(endpoint, {
+        headers: {
+          Origin: new URL(page.url()).origin,
+          "X-CSRF-Token": session.csrfToken,
+        },
+        data: {
+          revision: snap.revision,
+          document: { ...snap.document, narrative: "更新后的主线" },
+        },
+      })
+    ).ok(),
+  ).toBe(true);
+  await preview.getByRole("button", { name: "导出PPTX" }).click();
+  await expect(
+    page.getByText("文稿已有新版，请重新预览后导出。"),
+  ).toBeVisible();
 });

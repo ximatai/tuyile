@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Alert, Button, Input, Modal, Select } from "@tuyile/ui";
 import {
   presentationDocument,
@@ -9,20 +10,33 @@ import {
 } from "@tuyile/contracts";
 
 export function PresentationLayers({
+  inspector,
   document,
   slide,
   preview,
   onApply,
   onCancel,
 }: {
+  inspector?: HTMLElement;
   document: PresentationDocument;
   slide: PresentationSlide;
   preview: (slide: PresentationSlide) => ReactNode;
   onApply: (regions: PresentationNativeRegion[]) => void;
   onCancel: () => void;
 }) {
-  const [regions, setRegions] = useState(slide.nativeRegions!);
-  const [selected, select] = useState(0);
+  const [local, setLocal] = useState(slide.nativeRegions!);
+  const regions = inspector ? slide.nativeRegions! : local;
+  function setRegions(
+    next:
+      | PresentationNativeRegion[]
+      | ((current: PresentationNativeRegion[]) => PresentationNativeRegion[]),
+  ) {
+    const value = typeof next === "function" ? next(regions) : next;
+    if (inspector) onApply(value);
+    else setLocal(value);
+  }
+  const [index, select] = useState(0);
+  const selected = Math.min(index, regions.length - 1);
   const frame = useRef<HTMLDivElement>(null);
   const drag = useRef<{
     x: number;
@@ -40,90 +54,78 @@ export function PresentationLayers({
       regions.map((item, index) => (index === selected ? value : item)),
     );
   }
-  return (
-    <Modal
-      open
-      width={940}
-      title="编排本页图层"
-      onCancel={onCancel}
-      footer={
-        <Button disabled={!valid} onClick={() => onApply(regions)}>
-          应用图层修改
-        </Button>
-      }
-    >
-      <div ref={frame} style={{ position: "relative" }}>
-        {preview(page)}
-        {regions.map((item, i) => (
-          <button
-            type="button"
-            key={i}
-            aria-label={`移动图层 ${i + 1}`}
-            style={{
-              position: "absolute",
-              left: item.box.x + "%",
-              top: item.box.y + "%",
-              width: item.box.w + "%",
-              height: item.box.h + "%",
-              background: "transparent",
-              border:
-                i === selected ? "2px solid #1677ff" : "1px dashed #68839f",
-              cursor: "move",
-              touchAction: "none",
-            }}
-            onPointerDown={(e) => {
-              select(i);
-              if (needsTextureRepair(item)) return;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              drag.current = { x: e.clientX, y: e.clientY, box: item.box };
-            }}
-            onPointerMove={(e) => {
-              const start = drag.current,
-                bounds = frame.current?.getBoundingClientRect();
-              if (
-                !start ||
-                !bounds ||
-                !e.currentTarget.hasPointerCapture(e.pointerId)
-              )
-                return;
-              const position = (base: number, delta: number, max: number) =>
-                Math.max(
-                  0,
-                  Math.min(max, Math.round((base + delta) * 10) / 10),
-                );
-              const box = {
-                ...start.box,
-                x: position(
-                  start.box.x,
-                  ((e.clientX - start.x) * 100) / bounds.width,
-                  100 - start.box.w,
-                ),
-                y: position(
-                  start.box.y,
-                  ((e.clientY - start.y) * 100) / bounds.height,
-                  100 - start.box.h,
-                ),
-              };
-              setRegions((current) =>
-                current.map((r, index) =>
-                  index === i
-                    ? {
-                        ...r,
-                        sourceBox: r.cleanBackground
-                          ? undefined
-                          : (r.sourceBox ?? start.box),
-                        box,
-                      }
-                    : r,
-                ),
-              );
-            }}
-            onLostPointerCapture={() => {
-              drag.current = null;
-            }}
-          />
-        ))}
-      </div>
+  const stage = (
+    <div ref={frame} style={{ position: "relative" }}>
+      {preview(page)}
+      {regions.map((item, i) => (
+        <button
+          type="button"
+          key={i}
+          aria-label={`移动图层 ${i + 1}`}
+          style={{
+            position: "absolute",
+            left: item.box.x + "%",
+            top: item.box.y + "%",
+            width: item.box.w + "%",
+            height: item.box.h + "%",
+            background: "transparent",
+            border: i === selected ? "2px solid #1677ff" : "1px dashed #68839f",
+            cursor: "move",
+            touchAction: "none",
+          }}
+          onPointerDown={(e) => {
+            select(i);
+            if (needsTextureRepair(item)) return;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            drag.current = { x: e.clientX, y: e.clientY, box: item.box };
+          }}
+          onPointerMove={(e) => {
+            const start = drag.current,
+              bounds = frame.current?.getBoundingClientRect();
+            if (
+              !start ||
+              !bounds ||
+              !e.currentTarget.hasPointerCapture(e.pointerId)
+            )
+              return;
+            const position = (base: number, delta: number, max: number) =>
+              Math.max(0, Math.min(max, Math.round((base + delta) * 10) / 10));
+            const box = {
+              ...start.box,
+              x: position(
+                start.box.x,
+                ((e.clientX - start.x) * 100) / bounds.width,
+                100 - start.box.w,
+              ),
+              y: position(
+                start.box.y,
+                ((e.clientY - start.y) * 100) / bounds.height,
+                100 - start.box.h,
+              ),
+            };
+            setRegions((current) =>
+              current.map((r, index) =>
+                index === i
+                  ? {
+                      ...r,
+                      sourceBox: r.cleanBackground
+                        ? undefined
+                        : (r.sourceBox ?? start.box),
+                      box,
+                    }
+                  : r,
+              ),
+            );
+          }}
+          onLostPointerCapture={() => {
+            drag.current = null;
+          }}
+        />
+      ))}
+    </div>
+  );
+  const properties = (
+    <>
       <Select
         aria-label="选择图层"
         value={selected}
@@ -202,6 +204,32 @@ export function PresentationLayers({
           title="请检查文字、图表轴范围和图层边界，避开其他图层及受保护内容。"
         />
       )}
+    </>
+  );
+  if (inspector)
+    return (
+      <>
+        {stage}
+        {createPortal(
+          <div className="presentation-properties">{properties}</div>,
+          inspector,
+        )}
+      </>
+    );
+  return (
+    <Modal
+      open
+      width={940}
+      title="编排本页图层"
+      onCancel={onCancel}
+      footer={
+        <Button disabled={!valid} onClick={() => onApply(regions)}>
+          应用图层修改
+        </Button>
+      }
+    >
+      {stage}
+      {properties}
     </Modal>
   );
 }

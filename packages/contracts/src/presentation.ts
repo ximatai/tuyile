@@ -364,6 +364,7 @@ export const presentationAgentInput = z.object({
   conversationModelId: z.uuid().optional(),
   vision: z.boolean().optional(),
   reviewSlide: z.boolean().optional(),
+  selection: regionBox.optional(),
   rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
   preserveVisual: z.boolean().optional(),
 });
@@ -404,6 +405,7 @@ export const presentationPlanningContext = z.object({
       nativeRegions: z.array(presentationNativeRegion).optional(),
     })
     .optional(),
+  selection: regionBox.optional(),
   rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
   retainedDeliverySources: z
     .array(z.object({ slideId: z.uuid(), sourceId: z.uuid() }))
@@ -516,6 +518,13 @@ export function presentationDraftProblems(
       );
     if (context.rebuildVisual === "regions" && slide.nativeRegions) {
       for (const [index, region] of slide.nativeRegions.entries()) {
+        const replaced=context.target?.nativeRegions?.filter((old,i)=>region.editIndex===undefined ? regionsOverlap(region.box,old.box) : region.editIndex===i);
+        const selectedBox=context.selection;
+        if(selectedBox && (!selectionMatchesBox(selectedBox,region.box) || replaced?.some(old=>!selectionMatchesBox(selectedBox,old.box))))
+          problems.push(
+            `${location}.nativeRegions.${index}.box · 返回用户圈选位置的对象。`,
+          );
+
         if (
           region.kind === "chart" &&
           region.appearance?.pointLabels === undefined
@@ -750,6 +759,25 @@ export function repeatedPresentationValues(
 
 type RegionBox = PresentationNativeRegion["box"];
 
+function selectionMatchesBox(selection: RegionBox, box: RegionBox) {
+  if (selection.w === 4 && selection.h === 4) {
+    const x = selection.x + 2,
+      y = selection.y + 2;
+    if (box.w*box.h>5000) return false;
+    return x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h;
+  }
+  const width = Math.max(
+    0,
+    Math.min(selection.x + selection.w, box.x + box.w) -
+      Math.max(selection.x, box.x),
+  );
+  const height = Math.max(
+    0,
+    Math.min(selection.y + selection.h, box.y + box.h) -
+      Math.max(selection.y, box.y),
+  );
+  return width * height >= (box.w * box.h) / 2;
+}
 function regionsOverlap(a: RegionBox, b: RegionBox) {
   return (
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y

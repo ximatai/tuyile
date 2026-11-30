@@ -305,6 +305,13 @@ class PresentationRepository extends PgCreationContext {
           ),
         ]
       : [];
+    if (
+      input.selection &&
+      (input.rebuildVisual !== "regions" ||
+        !input.slideId ||
+        input.slideIds?.length)
+    )
+      throw new AppError("INVALID_INPUT", 400);
     if (input.reviewSlide && !target) throw new AppError("NOT_FOUND", 404);
     if (
       input.rebuildVisual &&
@@ -364,6 +371,11 @@ class PresentationRepository extends PgCreationContext {
           kind: "presentation",
           name: current.name,
           instruction: input.instruction,
+          ...(input.selection && {
+            selection: input.selection,
+            selectionGoal:
+              "用户在当前页圈选的百分比区域或点选位置。提取与它相交的目标对象，并返回完整对象的边界。",
+          }),
           target: target && {
             ...plannerSlide(target),
             protectedBoxes: protectedVisualBoxes(target),
