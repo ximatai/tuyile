@@ -14,6 +14,7 @@ import {
   ImageWorker,
   PlanningLane,
   CompatiblePlanningProvider,
+  renderPresentationPreview,
 } from "@tuyile/infrastructure";
 const config = loadConfig(),
   images = creationConfig(),
@@ -36,7 +37,12 @@ const worker = new ImageWorker(
   },
   createToolRegistry(),
   new PlanningLane(
-    new AgentService(creationStore, files),
+    new AgentService(
+      creationStore,
+      files,
+      undefined,
+      renderPresentationPreview,
+    ),
     new CompatiblePlanningProvider(images.fakeAllowed),
   ),
 );

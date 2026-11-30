@@ -28,6 +28,33 @@ const messages: Record<string, string> = {
     "引用文案已删除或内容为空，请补充内容或移除引用。",
   PROMPT_TOO_LONG:
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
+  PRESENTATION_SLIDE_LOCKED:
+    "所选页面已锁定，解锁后才能让 Agent 修改或采用配图。",
+  PRESENTATION_LAYERED_VISUAL: "此页已有独立图层，请用整页改图更新底图。",
+  PRESENTATION_TEXTURE_REVIEW:
+    "本页有待修复的纹理文字，请使用修复纹理底图，并核对原字已清除。",
+  PRESENTATION_CANVAS_FULL: "画布最多保留 30 份独立页稿。",
+  PRESENTATION_ALREADY_ADOPTED: "该方案已在另一处采用，请刷新查看。",
+  PRESENTATION_PAGE_STALE:
+    "标题、正文、数据或参考已更改。请为当前页面重新生成视觉稿。",
+  PRESENTATION_PAGE_OUTPUT_ASPECT:
+    "模型返回的结果与 16:9 比例不符，请重试或更换图片模型。",
+  PRESENTATION_PAGE_ASPECT: "整页视觉稿需要 16:9 的输出尺寸。",
+  PRESENTATION_RENDER_BUSY: "当前渲染与导出任务较多，请稍后重试。",
+  PRESENTATION_EXPRESSION_VISUAL:
+    "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。",
+  PRESENTATION_CHART_VISUAL: "此页使用可编辑图表。需要配图时请先调整该页内容。",
+  PRESENTATION_VERSION_CURRENT: "当前版本不能从历史记录移除。",
+  PRESENTATION_CONFLICT: "文稿已在其他操作中更新，当前修改仍保留。",
+  PRESENTATION_VISUAL_STALE:
+    "文稿已在配图提交后更新，请复核当前页面，再明确选择是否采用。",
+  PRESENTATION_VISUAL_LIMIT: "画布素材或单页引用达到上限，请先整理素材。",
+  PRESENTATION_VISUAL_UNAVAILABLE: "本次任务没有可采用的配图。",
+  PRESENTATION_EMPTY: "文稿还没有可导出的页面。",
+  PRESENTATION_EXPORT_LIMIT: "演示文稿图片超过导出容量，请减少图片后再试。",
+  PRESENTATION_EXPORT_FAILED: "演示文稿导出失败，请检查图片可用性后重试。",
+  PRESENTATION_DRAFT_UNAVAILABLE: "这次 Agent 任务尚未生成可采用的页面。",
+  PRESENTATION_DRAFT_INVALID: "方案中的页面或素材引用无效，请检查后重新规划。",
   PROJECT_BUSY: "项目仍有活动或待核验任务，请等待处理完成后再删除。",
   EXPORT_LIMIT: "每批最多导出 5 张、合计 50 MiB，请分批导出。",
   PLANNING_IMAGES_UNSUPPORTED:

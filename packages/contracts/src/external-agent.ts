@@ -6,11 +6,20 @@ export const externalAgentScope = z.enum([
   "canvas:write",
   "images:generate",
   "images:download",
+  "presentations:manage",
 ]);
 export type ExternalAgentScope = z.infer<typeof externalAgentScope>;
 
-export const externalAgentTokenLifetimes = [7, 30, 90, 365, "unlimited"] as const;
-export const externalAgentTokenLifetime = z.literal(externalAgentTokenLifetimes);
+export const externalAgentTokenLifetimes = [
+  7,
+  30,
+  90,
+  365,
+  "unlimited",
+] as const;
+export const externalAgentTokenLifetime = z.literal(
+  externalAgentTokenLifetimes,
+);
 export type ExternalAgentTokenLifetime = z.infer<
   typeof externalAgentTokenLifetime
 >;

@@ -17,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { get as httpsGet } from "node:https";
+import { strFromU8, unzipSync } from "fflate";
 import { chromium, type Browser } from "@playwright/test";
 import {
   AgentService,
@@ -42,6 +43,7 @@ import {
   PgCreationStore,
   PgCanvasStore,
   PgLibraryStore,
+  PgPresentations,
   PrivateImageFiles,
   ImageWorker,
   PlanningLane,
@@ -54,7 +56,9 @@ const urls = testUrls();
 assert.equal(process.env.PG_PORT, "55440");
 assert.equal(process.env.POSTGRES_DB, "tuyile_test");
 const run = promisify(execFile);
-const sourceProject = "tuyile-test";
+const sourceProject =
+  process.env.TUYILE_RECOVERY_SOURCE_PROJECT ?? "tuyile-test";
+assert.match(sourceProject, /^tuyile(?:-[a-z0-9]+)*-test$/);
 const restoreProject = `tuyile-recovery-${randomUUID()}`;
 const proxyName = `${restoreProject}-https`;
 const compose = (project: string, ...args: string[]) => [
@@ -217,6 +221,42 @@ try {
       assetId: original.id,
     },
   );
+  const decks = new PgPresentations(
+    f.pool,
+    process.env.APP_MASTER_KEY!,
+    true,
+    f.files,
+  );
+  const deck = await decks.create(
+    f.principal,
+    "Synthetic recovery presentation",
+  );
+  const materialId = randomUUID();
+  const deckState = await decks.save(f.principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [
+      {
+        kind: "image",
+        id: materialId,
+        assetId: original.id,
+        label: "Recovery slide image",
+        x: 20,
+        y: 40,
+      },
+    ],
+    slides: [
+      {
+        id: randomUUID(),
+        layout: "cover",
+        title: "Recovery slide",
+        body: ["editable"],
+        sourceIds: [materialId],
+        imageSourceId: materialId,
+        x: 350,
+        y: 40,
+      },
+    ],
+  });
   const member = await f.service.createUser(f.principal, "recovery-member");
   await finishTemporaryPassword(f.service, member, testPassword);
   const memberSession = await f.service.login("recovery-member", testPassword);
@@ -409,13 +449,34 @@ try {
     ),
     [],
   );
+  const restoredDecks = new PgPresentations(
+    restoredPool,
+    process.env.APP_MASTER_KEY!,
+    true,
+    images,
+  );
+  assert.deepEqual(
+    (await restoredDecks.load(principal, deck.id)).document,
+    deckState.document,
+  );
+  assert.deepEqual(
+    await restoredDecks.version(principal, deck.id, deckState.revision),
+    deckState.document,
+  );
+  const restoredPptx = unzipSync(
+    (await restoredDecks.export(principal, deck.id)).bytes,
+  );
+  const restoredSlide = strFromU8(restoredPptx["ppt/slides/slide1.xml"]);
+  assert.match(restoredSlide, /Recovery slide/);
+  assert.match(restoredSlide, /<p:pic>/);
+
   const kinds = (
     await new LibraryService(new PgLibraryStore(restoredPool)).references(
       principal,
       original.id,
     )
   ).map((item) => item.kind);
-  for (const kind of ["canvas", "agent", "favorite"])
+  for (const kind of ["canvas", "agent", "favorite", "presentation"])
     assert(kinds.includes(kind as (typeof kinds)[number]));
   await assert.rejects(creation.deleteAsset(principal, original.id), {
     code: "ASSET_REFERENCED",

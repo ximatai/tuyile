@@ -7,7 +7,7 @@ import {
   type ImageProvider,
   type ImageExecutionConfig,
 } from "@tuyile/core";
-import type { ImageInput } from "@tuyile/contracts";
+import type { ImageWorkInput } from "@tuyile/contracts";
 async function bounded(response: Response) {
   if (Number(response.headers.get("content-length")) > 32 * 1024 * 1024)
     throw new ImageCallError("unknown", "UPSTREAM_RESPONSE_LIMIT");
@@ -37,7 +37,7 @@ export class CompatibleImageProvider implements ImageProvider {
   ) {}
   async generate(
     config: ImageExecutionConfig,
-    input: ImageInput,
+    input: ImageWorkInput,
     references: Uint8Array[],
     signal: AbortSignal,
     onUsage?: (usage: ModelUsage) => Promise<void>,

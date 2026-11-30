@@ -140,7 +140,11 @@ for (let n = 0; n < 100; n++) {
   if (!["queued", "running"].includes(vector.state)) break;
   await new Promise((resolve) => setTimeout(resolve, 100));
 }
-assert.equal(vector.state, "succeeded");
+assert.equal(
+  vector.state,
+  "succeeded",
+  `SVG task: ${vector.state} (${vector.errorCode ?? "no error code"})`,
+);
 const vectorId = vector.outputs[0].id;
 const vectorPreview = await fetch(
   `${base}/api/images/assets/${vectorId}/original`,

@@ -116,3 +116,8 @@ export interface AdminArtworksPage {
 
 export * from "./annotation.js";
 export * from "./external-agent.js";
+export * from "./presentation.js";
+export * from "./presentation-layout.js";
+export * from "./presentation-revision.js";
+export * from "./presentation-chart-drawing.js";
+export * from "./presentation-expression.js";

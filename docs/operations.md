@@ -4,7 +4,7 @@
 
 ## 独立运行
 
-依赖和隔离地址见 [本地开发](development.md)。当前程序要求 schema 1—39（以[迁移目录](../migrations)及启动校验为准）；迁移由 migrator 显式执行，API/Worker 只检查兼容性，运行身份不能修改 schema。普通停止用 `docker compose ... stop api worker`，保留数据库与图片卷；不要用删除卷解决启动问题。
+依赖和隔离地址见 [本地开发](development.md)。当前程序要求 schema 1—43（以[迁移目录](../migrations)及启动校验为准）；迁移由 migrator 显式执行，API/Worker 只检查兼容性，运行身份不能修改 schema。普通停止用 `docker compose ... stop api worker`，保留数据库与图片卷；不要用删除卷解决启动问题。
 
 生图并发默认全站 10、单账号 2。迁移 0037 只为新实例和新建的个人策略采用新默认值。已有实例可在管理页调整全站和个人上限，个人上限在任务提交时保存。
 
@@ -29,6 +29,8 @@ PUBLIC_APP_ORIGIN=https://tuyile.example docker compose --env-file .env.docker -
 外部 Agent 连接同一 HTTPS 域名的 `/mcp` 路由，由现有代理转发到 API。内网实例要求 Agent 所在设备能够访问该地址。账号级连接可从右上角账户菜单的「连接 Codex」或画布的「在 Codex 中继续」配置。签发或换发时可选择 7、30、90、365 天或长期有效，默认 7 天。长期有效的令牌不会自动到期，可随时撤销。若要回退到支持长期令牌之前的版本，先在当前版本撤销长期令牌或换发为有期限的令牌。换发后旧令牌立即失效，需要在 Codex 中更新令牌。0038 保留已签发的项目令牌及其原有范围，用户可在原项目撤销旧令牌。
 
 MCP 原图下载地址包含短时签名。反向代理应禁用 `/mcp/download/` 的访问日志，或使用不记录查询参数的日志格式。示例 Nginx 配置关闭访问日志。
+
+演示工作台的「在 Codex 中继续」先保存当前文稿，再打开账号连接。签发令牌时勾选「允许读写和导出演示文稿」；如需调用站内模型，同时勾选生图和文稿 Agent 任务。既有令牌保留原权限。外部客户端可用 `read_presentation` 读取网页刚保存的 revision，调用 `save_presentation` 更新资料、页面或页序，遇版本冲突后重新读取。整页生图和局部拆层通过异步任务执行，候选须采用后才进入定稿。`export_presentation` 提供登录浏览器可打开的下载地址，以及 MCP 客户端用 `resources/read` 获取文件的资源 URI；三种格式都绑定指定 revision。
 
 ## 成套备份
 

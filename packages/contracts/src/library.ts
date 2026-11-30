@@ -34,7 +34,14 @@ export interface GalleryAsset {
 }
 export interface AssetReference {
   kind:
-    "canvas" | "draft" | "task" | "agent" | "favorite" | "demo" | "derivative";
+    | "canvas"
+    | "draft"
+    | "task"
+    | "agent"
+    | "favorite"
+    | "demo"
+    | "derivative"
+    | "presentation";
   id: string;
   label: string;
   projectId: string | null;

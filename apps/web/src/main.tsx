@@ -14,6 +14,7 @@ import {
 } from "react-router-dom";
 import {
   Folder,
+  Presentation,
   Images,
   WandSparkles,
   Star,
@@ -41,6 +42,12 @@ const LibraryPage = lazy(() =>
 );
 const AuthPage = lazy(() =>
   import("./auth").then((m) => ({ default: m.AuthPage })),
+);
+const PresentationsPage = lazy(() =>
+  import("./presentations").then((m) => ({ default: m.PresentationsPage })),
+);
+const PresentationWorkspace = lazy(() =>
+  import("./presentations").then((m) => ({ default: m.PresentationWorkspace })),
 );
 const ProjectsPage = lazy(() =>
   import("./projects").then((m) => ({ default: m.ProjectsPage })),
@@ -217,6 +224,7 @@ function Shell() {
     }
   }
   const workspace = /^\/projects\/[^/]+$/.test(path);
+  const presentationWorkspace = /^\/presentations\/[^/]+$/.test(path);
   const nav = (to: string, label: string, icon: React.ReactNode) => (
     <Tooltip
       title={collapsed ? label : undefined}
@@ -227,7 +235,11 @@ function Shell() {
         to={to}
         aria-label={label}
         aria-current={
-          path === to || (to === "/projects" && workspace) ? "page" : undefined
+          path === to ||
+          (to === "/projects" && workspace) ||
+          (to === "/presentations" && path.startsWith("/presentations/"))
+            ? "page"
+            : undefined
         }
       >
         {icon}
@@ -237,7 +249,7 @@ function Shell() {
   );
   return (
     <div
-      className={`shell ${collapsed ? "collapsed" : ""} ${workspace ? "workspace-shell" : ""}`}
+      className={`shell ${collapsed ? "collapsed" : ""} ${workspace || presentationWorkspace ? "workspace-shell" : ""}`}
     >
       <aside className="sidebar" aria-label="主导航">
         <Link className="brand" to="/projects">
@@ -248,6 +260,7 @@ function Shell() {
         </Link>
         <nav>
           {nav("/projects", "项目", <Folder size={20} />)}
+          {nav("/presentations", "演示文稿", <Presentation size={20} />)}
           {nav("/gallery", "图库", <Images size={20} />)}
           {nav("/prompts", "提示池", <WandSparkles size={20} />)}
           {nav("/favorites", "收藏", <Star size={20} />)}
@@ -304,11 +317,14 @@ function Shell() {
             <Suspense fallback={null}>
               <ProjectHeading />
             </Suspense>
+          ) : presentationWorkspace ? (
+            <span>演示文稿</span>
           ) : (
             <span>
               {(
                 {
                   "/gallery": "图库",
+                  "/presentations": "演示文稿",
                   "/prompts": "提示池",
                   "/admin/prompts": "创作预设",
                   "/favorites": "收藏",
@@ -399,6 +415,16 @@ function Shell() {
               <Route
                 path="/favorites"
                 element={<LibraryPage key="favorites" mode="favorites" />}
+              />
+              <Route
+                path="/presentations"
+                element={<PresentationsPage csrfToken={session.csrfToken} />}
+              />
+              <Route
+                path="/presentations/:presentationId"
+                element={
+                  <PresentationWorkspace csrfToken={session.csrfToken} />
+                }
               />
               <Route
                 path="/projects"

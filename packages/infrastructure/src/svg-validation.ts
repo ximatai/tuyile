@@ -1,5 +1,5 @@
 import { SaxesParser } from "saxes";
-import { AppError } from "@tuyile/core";
+import { AppError } from "@tuyile/core/errors";
 const namespace = "http://www.w3.org/2000/svg";
 const tags = new Set(
   "svg g defs path rect circle ellipse line polyline polygon text tspan linearGradient radialGradient stop clipPath title desc use".split(

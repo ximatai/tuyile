@@ -34,6 +34,7 @@ const scopeLabels = {
   "canvas:write": "编辑",
   "images:generate": "生图",
   "images:download": "原图链接",
+  "presentations:manage": "演示文稿",
 };
 
 export function ExternalAgentDialog({

@@ -7,6 +7,7 @@ import {
   validSize,
   settingsDisplayIssues,
   initialSettings,
+  presentationImageSize,
   modelSwitchSize,
   imageSizeFieldIssues,
   sizeCorrectionLabel,
@@ -402,4 +403,30 @@ it("orders complexity semantically even when the administrator declares levels i
   expect(recommendedSettings(values, current, "refine").complexity).toBe(
     "high",
   );
+});
+
+it("selects an allowed 16:9 presentation size within model and account limits", () => {
+  const withSizes = (sizes: string[]) => ({
+    ...usage,
+    modelOptions: undefined,
+    capabilities: [{ ...cap, sizes }],
+  });
+  expect(
+    presentationImageSize(withSizes(["1024x1024"]), cap.model),
+  ).toBeUndefined();
+  expect(presentationImageSize(withSizes(["1024x576"]), cap.model)).toEqual({
+    width: 1024,
+    height: 576,
+  });
+  const range = withSizes([]);
+  expect(presentationImageSize(range, cap.model)).toEqual({
+    width: 1536,
+    height: 864,
+  });
+  expect(
+    presentationImageSize(
+      { ...range, policy: { ...range.policy, maxEdge: 1024 } },
+      cap.model,
+    ),
+  ).toEqual({ width: 1024, height: 576 });
 });

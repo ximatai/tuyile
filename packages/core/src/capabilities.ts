@@ -3,7 +3,7 @@ import {
   effectiveImageCapability,
   imageSizeWithinKnownLimits,
 } from "@tuyile/contracts";
-import type { ImageCapability, ImageInput } from "@tuyile/contracts";
+import type { ImageCapability, ImageWorkInput } from "@tuyile/contracts";
 import { AppError } from "./index.js";
 /** Compatibility profile is an administrator declaration, not provider discovery. */
 export { imageCapabilityDefaults as defaultImageCapability } from "@tuyile/contracts";
@@ -23,7 +23,7 @@ export function normalizeCapabilities(
   return values;
 }
 export function checkImageCapability(
-  input: ImageInput,
+  input: ImageWorkInput,
   capabilities: ImageCapability[],
 ) {
   const declared = capabilities.find((c) => c.model === input.model);

@@ -476,6 +476,8 @@ export function LibraryPage({ mode }: { mode: Mode }) {
             <div key={`${r.kind}-${r.id}-${i}`}>
               {r.projectId ? (
                 <Link to={`/projects/${r.projectId}`}>{r.label}</Link>
+              ) : r.kind === "presentation" ? (
+                <Link to={`/presentations/${r.id}`}>演示文稿：{r.label}</Link>
               ) : r.kind === "derivative" ? (
                 <span>
                   {r.label} · {r.id}

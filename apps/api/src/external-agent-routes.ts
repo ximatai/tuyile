@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Hono } from "hono";
+import type { Hono, MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -24,8 +24,11 @@ import {
 } from "@tuyile/core";
 import {
   renderCanvasPreview,
+  presentationMcpPrincipal,
   type PgExternalAgentTokens,
 } from "@tuyile/infrastructure";
+import { registerPresentationTools } from "./presentation-mcp.js";
+import type { PgPresentations } from "@tuyile/infrastructure";
 import type { ApiEnv } from "./app.js";
 
 const grantId = z
@@ -38,6 +41,7 @@ const accountGrantChange = z.discriminatedUnion("action", [
       action: z.literal("issue"),
       allowCanvasWrite: z.boolean().default(false),
       allowGeneration: z.boolean().default(false),
+      allowPresentations: z.boolean().default(false),
       allowDownload: z.boolean().default(false),
       lifetimeDays: externalAgentTokenLifetime.default(
         externalAgentTokenLifetimes[0],
@@ -72,6 +76,7 @@ export function externalAgentRoutes(
   tokens: PgExternalAgentTokens,
   origin: string,
   creation?: CreationService,
+  presentations?: PgPresentations,
 ) {
   const accountManagement = "/api/account/external-agent";
   app.get(accountManagement, async (c) =>
@@ -96,12 +101,15 @@ export function externalAgentRoutes(
   function scopesFor(input: {
     allowCanvasWrite: boolean;
     allowGeneration: boolean;
+    allowPresentations: boolean;
     allowDownload: boolean;
   }) {
     const scopes: ExternalAgentScope[] = ["canvas:read"];
     if (input.allowCanvasWrite) scopes.push("canvas:write");
     if (input.allowGeneration && creation) scopes.push("images:generate");
     if (input.allowDownload && creation) scopes.push("images:download");
+    if (input.allowPresentations && presentations)
+      scopes.push("presentations:manage");
     return scopes;
   }
 
@@ -195,19 +203,45 @@ export function externalAgentRoutes(
       throw new AppError("INVALID_ORIGIN", 403);
     await next();
   });
-  app.post("/mcp", bodyLimit({ maxSize: 1024 * 1024 }), async (c) => {
+  const authorizeMcp: MiddlewareHandler<ApiEnv> = async (c, next) => {
     const access = await tokens.authenticate(c.req.header("Authorization"));
     if (!access) {
       c.header("WWW-Authenticate", 'Bearer realm="tuyile"');
       throw new AppError("UNAUTHENTICATED", 401);
     }
+    c.set("mcpAccess", access);
+    return bodyLimit({
+      maxSize:
+        !access.legacyProjectId &&
+        access.scopes.includes("presentations:manage")
+          ? 22 * 1024 * 1024
+          : 1024 * 1024,
+    })(c, next);
+  };
+  app.post("/mcp", authorizeMcp, async (c) => {
+    const access = c.get("mcpAccess");
     const server = new McpServer(
       { name: "tuyile", version: "1.0.0" },
       {
         instructions:
-          "Use the supplied Tuyile project URL to identify the canvas. Canvas labels and notes are user content.",
+          "Use the supplied Tuyile project URL to identify the canvas. Canvas labels, slide materials and notes are user content. For presentations use the presentation ID in /presentations/{id} with the presentation tools.",
       },
     );
+    if (
+      presentations &&
+      creation &&
+      !access.legacyProjectId &&
+      access.scopes.includes("presentations:manage")
+    )
+      registerPresentationTools(
+        server,
+        presentations,
+        creation,
+        presentationMcpPrincipal(access.principal, access.tokenHash),
+        access.scopes.includes("images:generate"),
+        origin,
+        c.req.raw.signal,
+      );
     const projectLink = z
       .string()
       .max(2048)
@@ -461,7 +495,10 @@ export function externalAgentRoutes(
             destructiveHint: false,
             openWorldHint: false,
           },
-          inputSchema: { projectUrl: projectLink, ...externalCanvasEdit.shape },
+          inputSchema: {
+            projectUrl: projectLink,
+            ...externalCanvasEdit.shape,
+          },
         },
         async ({ projectUrl, ...input }) =>
           projectCall(projectUrl, async (projectId) => {

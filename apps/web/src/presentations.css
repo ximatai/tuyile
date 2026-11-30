@@ -1,0 +1,269 @@
+.presentation-list {
+  display: grid;
+  gap: 16px;
+}
+.presentation-list ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.presentation-list li {
+  display: flex;
+  justify-content: space-between;
+  padding: 15px 0;
+  border-bottom: 1px solid #dce6f1;
+}
+.presentation-list time {
+  color: #516578;
+}
+.presentation-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.presentation-workspace-toolbar,
+.presentation-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.presentation-workspace-toolbar h1 {
+  margin: 0;
+  font-size: 19px;
+  margin-right: auto;
+}
+.presentation-workspace-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 28vw, 420px);
+  min-height: 520px;
+  height: calc(100vh - 140px);
+  gap: 12px;
+}
+.presentation-board {
+  display: grid;
+  min-width: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid #dce6f1;
+  background: #f6faff;
+}
+.presentation-board > .presentation-actions {
+  padding: 8px;
+  background: #fff;
+}
+.presentation-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow: auto;
+  border: 1px solid #dce6f1;
+  background: #fff;
+}
+.presentation-agent h2 {
+  font-size: 17px;
+  margin: 0;
+}
+.presentation-agent fieldset {
+  border: 1px solid #dce6f1;
+  border-radius: 6px;
+  min-width: 0;
+  margin: 0;
+}
+.presentation-material-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.presentation-material,
+.presentation-page-node {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.presentation-material img {
+  width: 100%;
+  height: 105px;
+  object-fit: contain;
+}
+.presentation-material p {
+  margin: 0;
+  overflow: hidden;
+  max-height: 74px;
+  white-space: pre-wrap;
+}
+.presentation-slide-preview {
+  aspect-ratio: 16 / 9;
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+}
+.presentation-slide-preview > * {
+  position: absolute;
+  margin: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.presentation-slide-preview > img {
+  object-fit: contain;
+}
+.presentation-slide-preview > div {
+  line-height: 1.16;
+}
+.presentation-job {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid #dce6f1;
+  padding-top: 9px;
+  overflow-wrap: anywhere;
+}
+.presentation-job small {
+  color: #9b2b26;
+}
+.presentation-selected {
+  border-top: 1px solid #dce6f1;
+}
+.presentation-candidate {
+  margin: 0 0 14px;
+}
+.presentation-visual-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+  border: 1px solid #dce6f1;
+}
+.presentation-visual-result {
+  width: min(100%, 216px);
+  max-height: 140px;
+  object-fit: contain;
+  object-position: left;
+}
+.presentation-version-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding-block: 8px;
+  border-top: 1px solid #dce6f1;
+}
+.presentation-workspace-body {
+  height: calc(100vh - 303px);
+  min-height: 340px;
+}
+.presentation-strip {
+  padding: 8px 12px;
+  background: white;
+  border: 1px solid #dce6f1;
+  min-width: 0;
+}
+.presentation-strip .presentation-actions > button:last-child {
+  margin-left: auto;
+}
+.presentation-film {
+  display: flex;
+  align-items: stretch;
+  overflow: auto;
+  padding: 5px 0;
+}
+.presentation-thumb {
+  position: relative;
+  width: 142px;
+  flex: none;
+  background: white;
+  border: 1px solid #c7d4df;
+  border-radius: 5px;
+  padding: 3px;
+  cursor: pointer;
+  text-align: left;
+}
+.presentation-thumb[aria-current="page"] {
+  outline: 2px solid #287cb3;
+  outline-offset: -2px;
+}
+.presentation-thumb > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presentation-thumb small {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  background: white;
+  color: #164a74;
+  padding: 1px 4px;
+}
+.presentation-insertion {
+  width: 20px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #206997;
+}
+.presentation-insertion.available {
+  background: #e1f1fc;
+  border: 1px dashed #428abc;
+}
+.presentation-insertion:only-child {
+  width: 145px;
+  min-height: 64px;
+  border: 1px dashed #b8cbdc;
+}
+.presentation-focus {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  background: #edf2f6;
+  border: 1px solid #d4dfe8;
+}
+.presentation-focus > .presentation-actions {
+  padding: 8px 12px;
+  background: #fff;
+}
+.presentation-focus-stage {
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  min-width: 0;
+}
+.presentation-focus-stage > div {
+  width: min(100%, calc((100vh - 380px) * 1.7778));
+  min-width: 240px;
+}
+.presentation-selection {
+  position: relative;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+}
+.presentation-mark {
+  position: absolute;
+  border: 2px solid #1677ff;
+  background: #1677ff18;
+  pointer-events: none;
+}
+.presentation-properties {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #d8e3ec;
+}
+.presentation-properties label {
+  display: grid;
+  gap: 3px;
+}
+.presentation-deck-preview {
+  max-height: 62vh;
+  overflow: auto;
+}
+.presentation-deck-preview figure {
+  margin: 0 0 14px;
+}

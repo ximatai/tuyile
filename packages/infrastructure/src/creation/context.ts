@@ -1,6 +1,7 @@
 import { composeCreativePrompt } from "@tuyile/contracts";
 import type { TaskRow, AssetRow, OutputRow, PolicyRow } from "./rows.js";
 import pg from "pg";
+import { checkPresentationGrant } from "../presentation-access.js";
 import { randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import {
   AppError,
@@ -60,6 +61,7 @@ export class PgCreationContext {
     ).rows[0];
     if (!r?.enabled || r.execution_version !== p.executionVersion)
       throw new AppError("UNAUTHENTICATED", 401);
+    await checkPresentationGrant(c, p);
     if (admin && r.role !== "admin") throw new AppError("FORBIDDEN", 403);
     if (
       !(
@@ -147,6 +149,26 @@ export class PgCreationContext {
     return {
       id: r.id,
       projectId: r.project_id,
+      ...(r.presentation_id &&
+      r.presentation_slide_id &&
+      r.presentation_revision !== null
+        ? {
+            presentation: {
+              id: r.presentation_id,
+              slideId: r.presentation_slide_id,
+              revision: r.presentation_revision,
+              appliedRevision: r.presentation_applied_revision,
+              ...("repairTexture" in r.input &&
+                r.input.repairTexture && { repairTexture: true as const }),
+              ...(r.input.pageVisualSnapshot?.deliveryProtectionVersion ===
+                2 && { nativeMetrics: true as const }),
+              ...((r.input.pageVisualSnapshot?.deliveryProtectionVersion ??
+                0) >= 1 && { deliveryProtection: true as const }),
+              ...("visualKind" in r.input &&
+                r.input.visualKind && { visualKind: r.input.visualKind }),
+            },
+          }
+        : {}),
       requestKey: r.request_key,
       state: r.state,
       prompt: r.input.prompt,

@@ -5,6 +5,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      package_release:
+        description: Package the verified Linux image and source
+        type: boolean
+        default: false
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -63,6 +68,38 @@ jobs:
         run: pnpm test:docker
       - if: steps.scope.outputs.docker == 'true' && steps.scope.outputs.docker_extended == 'true'
         run: pnpm test:docker:full
+      - name: Identify release builds
+        id: release
+        if: github.event_name != 'pull_request'
+        env:
+          BEFORE: ${{ github.event.before }}
+          REQUESTED: ${{ inputs.package_release }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [[ "$REQUESTED" == true ]] || { [[ "$GITHUB_EVENT_NAME" == push ]] && [[ "$(git show "$BEFORE:package.json" | jq -r .version)" != "$version" ]]; }; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Package verified application image and source
+        if: steps.release.outputs.version
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="tuyile:${GITHUB_SHA:0:7}-linux-amd64"
+          docker build --network none --pull=false --label "org.opencontainers.image.version=$VERSION" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" - <<< 'FROM tuyile-local:foundation'
+          mkdir -p "$RUNNER_TEMP/tuyile-release"
+          cd "$RUNNER_TEMP/tuyile-release"
+          docker save "$image" | gzip -1 > image.tar.gz
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz --prefix=tuyile/ HEAD > "tuyile-v$VERSION-source.tar.gz"
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: steps.release.outputs.version
+        with:
+          name: tuyile-v${{ steps.release.outputs.version }}-linux-amd64
+          path: ${{ runner.temp }}/tuyile-release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - if: always()
         run: |
           docker compose --env-file .env.docker -p tuyile-docker --profile app down

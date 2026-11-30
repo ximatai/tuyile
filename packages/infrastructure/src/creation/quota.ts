@@ -10,7 +10,7 @@ import {
 } from "@tuyile/core";
 import type {
   Principal,
-  ImageInput,
+  ImageWorkInput,
   ImagePolicy,
   ReviewTask,
 } from "@tuyile/contracts";
@@ -18,7 +18,7 @@ import { PgCreationContext, policy } from "./context.js";
 export class PgQuotaRepository extends PgCreationContext {
   async admission(
     p: Principal,
-    input: ImageInput,
+    input: ImageWorkInput,
     day = shanghaiDay(this.now()),
   ): Promise<AdmissionSnapshot> {
     const c = this.c;
@@ -28,13 +28,13 @@ export class PgQuotaRepository extends PgCreationContext {
       .rows[0];
     const queued = (
       await c.query(
-        "SELECT count(DISTINCT coalesce(agent_plan_id,id)) AS total,count(DISTINCT coalesce(agent_plan_id,id)) FILTER(WHERE user_id=$1) AS own FROM image_tasks WHERE state='queued'",
+        "SELECT count(DISTINCT coalesce(agent_plan_id::text,'presentation:' || (input->>'submissionGroup'),id::text)) AS total,count(DISTINCT coalesce(agent_plan_id::text,'presentation:' || (input->>'submissionGroup'),id::text)) FILTER(WHERE user_id=$1) AS own FROM image_tasks WHERE state='queued'",
         [p.id],
       )
     ).rows[0];
     const recent = (
       await c.query(
-        "SELECT count(DISTINCT coalesce(agent_plan_id,id)) n FROM image_tasks WHERE user_id=$1 AND created_at>now()-interval '1 minute'",
+        "SELECT count(DISTINCT coalesce(agent_plan_id::text,'presentation:' || (input->>'submissionGroup'),id::text)) n FROM image_tasks WHERE user_id=$1 AND created_at>now()-interval '1 minute'",
         [p.id],
       )
     ).rows[0];

@@ -11,6 +11,6 @@ await build({
   platform: "node",
   target: "node24",
   format: "esm",
-  external: ["pg", "sharp"],
+  external: ["pg", "sharp", "pptxgenjs"],
 });
-// Bundle workspace and ESM dependencies together; keep pg as an explicit root runtime dependency.
+// Bundle workspace and ESM dependencies together; keep native and CommonJS runtime dependencies explicit.

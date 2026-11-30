@@ -2,7 +2,13 @@ import { expect, type Page } from "@playwright/test";
 /** Use the published fake planner once the catalog owns configuration. */
 export async function ensureTestPlanner(page: Page, legacyModel: string) {
   const origin = new URL(page.url()).origin;
-  if (!["http://127.0.0.1:5180", "http://127.0.0.1:8792"].includes(origin))
+  if (
+    ![
+      "http://127.0.0.1:5180",
+      "http://127.0.0.1:8792",
+      "http://127.0.0.1:8794",
+    ].includes(origin)
+  )
     throw new Error("REFUSE_NON_SYNTHETIC_PLANNER_TARGET");
   const catalogResponse = await page.request.get(
     origin + "/api/model-admin/catalog",

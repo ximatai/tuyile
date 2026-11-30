@@ -85,10 +85,83 @@ export class CompatiblePlanningProvider implements PlanningProvider {
       if (!this.fakeAllowed)
         throw new PlanningCallError("rejected", "FAKE_PROVIDER_DISABLED");
       let steps: unknown[] = [];
+      let presentation: unknown;
       try {
         const input = JSON.parse(
           messages.find((m) => m.role === "user")?.content ?? "{}",
         );
+        if (input.kind === "presentation") {
+          const image = input.materials.find(
+            (item: { kind: string; role?: string }) =>
+              item.kind === "image" && (!item.role || item.role === "content"),
+          );
+          const text = input.materials.find(
+            (item: { kind: string }) => item.kind === "text",
+          );
+          const data = input.materials.find(
+            (item: { kind: string }) => item.kind === "data",
+          );
+          const scope = input.selectedSlides as
+            { id: string; title: string }[] | undefined;
+          const content = {
+            title: input.target?.title ?? (data ? "指标趋势" : "主要内容"),
+            layout: data ? "chart-right" : image ? "image-right" : "text",
+            ...(data && {
+              chart: {
+                type: "bar",
+                sourceId: data.id,
+                labelColumn: 0,
+                valueColumns: [1],
+              },
+            }),
+            ...(scope?.length && { originId: scope[0].id }),
+            body: [
+              String(
+                input.target || scope?.length
+                  ? input.instruction
+                  : (text?.text ?? input.instruction),
+              ).slice(0, 180),
+            ],
+            ...(input.rebuildVisual === "regions" && {
+              nativeRegions: [
+                input.target?.nativeRegions?.length
+                  ? {
+                      ...input.target.nativeRegions[0],
+                      editIndex: 0,
+                    }
+                  : {
+                      kind: "text",
+                      text: "合成指标",
+                      color: "153957",
+                      fontSize: 24,
+                      background: "FFFFFF",
+                      box: { x: 10, y: 24, w: 35, h: 18 },
+                    },
+              ],
+            }),
+            notes: "介绍资料中的重点。",
+            sourceIds: [data?.id ?? image?.id, text?.id].filter(Boolean),
+            imageSourceId: data ? undefined : image?.id,
+          };
+          presentation = {
+            ...(input.rebuildVisual === "proof" && { visualFindings: [] }),
+            ...(input.rebuildVisual === "check" && {
+              visualFindings: ["合成页面仅用于验证核对流程。"],
+            }),
+            slides:
+              input.target || scope?.length
+                ? [content]
+                : [
+                    {
+                      title: input.name,
+                      layout: "cover",
+                      body: [],
+                      sourceIds: [],
+                    },
+                    content,
+                  ],
+          };
+        }
         if (input.prompt && input.model)
           steps = [
             {
@@ -130,7 +203,9 @@ export class CompatiblePlanningProvider implements PlanningProvider {
         ),
       );
       return {
-        text: JSON.stringify({ message: "合成规划服务已响应", steps }),
+        text: JSON.stringify(
+          presentation ?? { message: "合成规划服务已响应", steps },
+        ),
         inputTokens: 1,
         outputTokens: 1,
       };
@@ -165,7 +240,7 @@ export class CompatiblePlanningProvider implements PlanningProvider {
                       type: "image_url",
                       image_url: {
                         url: `data:image/webp;base64,${Buffer.from(image.bytes).toString("base64")}`,
-                        detail: "low",
+                        detail: image.detail ?? "low",
                       },
                     },
                   ]),
@@ -214,10 +289,18 @@ export class CompatiblePlanningProvider implements PlanningProvider {
       phase = "json";
       const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       await onUsage?.(parseModelUsage(json?.usage, "planning"));
-      const text = json?.choices?.[0]?.message?.content;
+      const choice = json?.choices?.[0];
+      const truncated =
+        choice?.finish_reason === "length" &&
+        choice.message &&
+        !choice.message.refusal &&
+        (choice.message.tool_calls == null ||
+          (Array.isArray(choice.message.tool_calls) &&
+            !choice.message.tool_calls.length));
+      const text = choice?.message?.content ?? (truncated ? "" : undefined);
       if (
         typeof text !== "string" ||
-        !text.length ||
+        (!text.length && !truncated) ||
         text.length > 64000 ||
         json.choices.length !== 1
       )
@@ -226,6 +309,7 @@ export class CompatiblePlanningProvider implements PlanningProvider {
         typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
       return {
         text,
+        ...(truncated && { outputTruncated: true as const }),
         inputTokens: tokens(json.usage?.prompt_tokens),
         outputTokens: tokens(json.usage?.completion_tokens),
       };
