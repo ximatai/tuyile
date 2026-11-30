@@ -141,6 +141,22 @@ export function imageSizeIssue(
     return `长边不能超过短边的 ${known.maxAspectRatio} 倍。`;
 }
 
+export function presentationImageSize(usage: ImageUsage, modelKey: string) {
+  const cap = selectedCapability(usage, modelKey);
+  if (!cap) return;
+  // Both edges must be multiples of 16, so exact 16:9 widths advance by 256.
+  const sizes = Array.from(
+    { length: Math.floor(Math.min(cap.maxEdge, usage.policy.maxEdge) / 256) },
+    (_, i) => ({
+      width: (i + 1) * 256,
+      height: (i + 1) * 144,
+    }),
+  );
+  return sizes
+    .filter((size) => !imageSizeIssue(usage, cap, size))
+    .sort((a, b) => Math.abs(a.width - 1536) - Math.abs(b.width - 1536))[0];
+}
+
 export function settingsIssues(
   usage: ImageUsage,
   settings: ImageSettings,

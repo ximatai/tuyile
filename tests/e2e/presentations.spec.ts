@@ -1,6 +1,10 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { z, type PresentationSnapshot } from "@tuyile/contracts";
+import {
+  z,
+  type ModelCatalogSnapshot,
+  type PresentationSnapshot,
+} from "@tuyile/contracts";
 import { PDFDocument } from "pdf-lib";
 import { test, expect, type Page } from "@playwright/test";
 import { unzipSync, strFromU8 } from "fflate";
@@ -8,6 +12,68 @@ import { readFile } from "node:fs/promises";
 import sharp from "sharp";
 import { loginAdmin } from "./admin-session";
 import { ensureTestPlanner } from "../planner-fixture";
+
+// The administration suite can leave the synthetic default restricted to square images.
+const visualTest = test.extend<{ slideImageModel: void }>({
+  slideImageModel: [
+    async ({ browser, baseURL }, use) => {
+      const admin = await browser.newPage({ baseURL });
+      try {
+        await loginAdmin(admin);
+        const readCatalog = async (): Promise<ModelCatalogSnapshot> => {
+          const response = await admin.request.get("/api/model-admin/catalog");
+          expect(response.ok()).toBe(true);
+          return response.json();
+        };
+        const catalog = await readCatalog();
+        const entry = catalog.entries.find(
+          (item) => item.kind === "image" && item.isDefault,
+        );
+        const sizes = entry?.image?.sizes;
+        if (
+          !entry ||
+          !catalog.managed ||
+          !sizes?.length ||
+          sizes.includes("1024x576")
+        )
+          return await use();
+        expect(
+          catalog.services.find((service) => service.id === entry.serviceId)
+            ?.mode,
+        ).toBe("fake");
+        const { csrfToken } = await (
+          await admin.request.get("/api/auth/me")
+        ).json();
+        const publish = async (
+          state: ModelCatalogSnapshot,
+          sizes: string[],
+        ) => {
+          const response = await admin.request.post("/api/model-admin/pools", {
+            headers: { Origin: baseURL!, "X-CSRF-Token": csrfToken },
+            data: {
+              revision: state.revision,
+              entries: state.entries.map((item) =>
+                item.id === entry.id
+                  ? { ...item, image: { ...item.image, sizes } }
+                  : item,
+              ),
+            },
+          });
+          expect(response.ok(), await response.text()).toBe(true);
+        };
+        await publish(catalog, [...sizes, "1024x576"]);
+        try {
+          await use();
+        } finally {
+          await publish(await readCatalog(), sizes);
+        }
+      } finally {
+        await admin.close();
+      }
+    },
+    { auto: true },
+  ],
+});
 
 async function enrollPresentationUser(page: Page) {
   const origin = new URL(page.url()).origin;
@@ -432,237 +498,246 @@ test("takes a rendered issue into the single-page candidate flow", async ({
   ).toBeVisible();
 });
 
-test("generates visual drafts for a deck and adopts a native rebuild for just one page", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await loginAdmin(page);
-  await ensureTestPlanner(page, "image-first-planner");
-  await enrollPresentationUser(page);
-  await page.goto("/presentations");
-  await page.getByRole("textbox", { name: "文稿名称" }).fill("视觉稿交付");
-  await page.getByRole("button", { name: "新建演示文稿" }).click();
-  await page
-    .getByRole("textbox", { name: "汇报目标或修改要求" })
-    .fill("两页合成文稿");
-  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
-  await page.getByRole("button", { name: "查看方案" }).click();
-  await page.getByRole("button", { name: "采用方案" }).click();
+visualTest(
+  "generates visual drafts for a deck and adopts a native rebuild for just one page",
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await loginAdmin(page);
+    await ensureTestPlanner(page, "image-first-planner");
+    await enrollPresentationUser(page);
+    await page.goto("/presentations");
+    await page.getByRole("textbox", { name: "文稿名称" }).fill("视觉稿交付");
+    await page.getByRole("button", { name: "新建演示文稿" }).click();
+    await page
+      .getByRole("textbox", { name: "汇报目标或修改要求" })
+      .fill("两页合成文稿");
+    await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+    await page.getByRole("button", { name: "查看方案" }).click();
+    await page.getByRole("button", { name: "采用方案" }).click();
 
-  await page.getByRole("button", { name: "生成整稿视觉页" }).click();
-  const visual = page.getByRole("dialog", { name: "生成 2 页视觉稿" });
-  const direction = "含中文的整页视觉要求。".repeat(150);
-  await visual.getByRole("textbox", { name: "画面需求" }).fill(direction);
-  const admission = page.waitForRequest((request) =>
-    request.url().endsWith("/visuals/batch"),
-  );
-  await visual.getByRole("button", { name: "确认生成 2 页视觉稿" }).click();
-  expect((await admission).postDataJSON()).toMatchObject({
-    prompt: direction,
-    pages: expect.any(Array),
-  });
-  expect((await admission).postDataJSON().pages).toHaveLength(2);
-  const results = page.getByRole("button", { name: "采用为整页视觉稿" });
-  await expect(results).toHaveCount(2);
-  await results.first().click();
-  await results.first().click();
-  const cards = page.locator(".presentation-page-node");
-  await expect(cards.locator("img")).toHaveCount(2);
-  await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
-  const ready = page.waitForEvent("download");
-  await page.getByRole("button", { name: "下载 PPTX" }).click();
-  const saved = await ready;
-  const path = test.info().outputPath("image-first.pptx");
-  await saved.saveAs(path);
-  const contents = unzipSync(await readFile(path));
-  for (const i of [1, 2])
-    expect(strFromU8(contents[`ppt/slides/slide${i}.xml`])).toContain(
-      "<p:pic>",
+    await page.getByRole("button", { name: "生成整稿视觉页" }).click();
+    const visual = page.getByRole("dialog", { name: "生成 2 页视觉稿" });
+    const direction = "含中文的整页视觉要求。".repeat(150);
+    await visual.getByRole("textbox", { name: "画面需求" }).fill(direction);
+    const admission = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().endsWith("/visuals/batch"),
     );
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
-
-  const target = cards.filter({ hasText: "主要内容" });
-  await target.click();
-  await page.getByRole("button", { name: "基于当前视觉稿改图" }).click();
-  const revise = page.getByRole("dialog");
-  await revise
-    .getByRole("textbox", { name: "画面需求" })
-    .fill("保留当前构图，加深背景");
-  const sent = page.waitForRequest(
-    (r) => r.url().endsWith("/visuals") && r.method() === "POST",
-  );
-  await revise.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
-  const edit = (await sent).postDataJSON();
-  expect(edit.editBaseAssetId).toBe(edit.referenceIds[0]);
-  await page
-    .getByRole("button", { name: "采用为整页视觉稿", exact: true })
-    .click();
-  const film = page.getByRole("region", { name: "整稿页序" });
-  const sample = film.locator(".presentation-thumb").last();
-  const other = film.locator(".presentation-thumb").first();
-  await sample.click();
-  const frame = await page.locator(".presentation-selection").boundingBox();
-  expect(frame).toBeTruthy();
-  await page.mouse.move(
-    frame!.x + frame!.width * 0.44,
-    frame!.y + frame!.height * 0.42,
-  );
-  await page.mouse.down();
-  await page.mouse.move(
-    frame!.x + frame!.width * 0.1,
-    frame!.y + frame!.height * 0.24,
-    { steps: 6 },
-  );
-  await page.mouse.up();
-  const agentText = page.getByRole("textbox", { name: "汇报目标或修改要求" });
-  await agentText.fill("抽取指标文字图层");
-  const req = page.waitForRequest(
-    (r) => r.url().endsWith("/jobs") && r.method() === "POST",
-  );
-  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
-  const body = (await req).postDataJSON();
-  expect(body).toMatchObject({
-    rebuildVisual: "regions",
-    selection: { w: expect.any(Number) },
-  });
-  expect(body.selection.x).toBeCloseTo(10, 0);
-  await other.click();
-  await agentText.fill("另一页未提交的输入");
-  await expect(sample).toContainText("候选待审");
-  await expect(other).toHaveAttribute("aria-current", "page");
-  await expect(agentText).toHaveValue("另一页未提交的输入");
-  await sample.click();
-  await page
-    .locator(".presentation-job")
-    .filter({ hasText: "抽取指标文字图层" })
-    .getByRole("button", { name: "查看方案" })
-    .click();
-  await page.getByRole("button", { name: "采用方案" }).click();
-  const docUrl = new URL("/api" + new URL(page.url()).pathname, page.url())
-    .href;
-  let drop = true;
-  await page.route(docUrl, async (route) => {
-    if (route.request().method() !== "POST") return route.continue();
-    if (route.request().postData()?.includes("需修订")) {
-      return route.fulfill({
-        status: 400,
-        json: { error: { code: "INVALID_INPUT" } },
-      });
-    }
-    if (!drop) return route.continue();
-    drop = false;
-    await route.fetch();
-    await route.abort("failed");
-  });
-  await expect(page.getByRole("button", { name: "返回画布" })).toBeEnabled();
-  await page.getByRole("textbox", { name: "图层文字" }).fill("回执前修订");
-  await expect(
-    page.getByText("无法连接服务，请检查网络后重试。"),
-  ).toBeVisible();
-  const rejected = page.waitForResponse(
-    (r) => r.url() === docUrl && r.status() === 400,
-  );
-  await page.getByRole("textbox", { name: "图层文字" }).fill("需修订");
-  await other.click();
-  await rejected;
-  await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
-    "需修订",
-  );
-  await page.getByRole("textbox", { name: "图层文字" }).fill("分屏修订");
-  await other.click();
-  await expect(agentText).toHaveValue("另一页未提交的输入");
-  await sample.click();
-  await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
-    "分屏修订",
-  );
-  await page.getByRole("button", { name: "返回画布" }).click();
-  await page.getByRole("button", { name: "编排本页图层" }).click();
-  const layers = page.getByRole("dialog", { name: "编排本页图层" });
-  await layers.getByRole("textbox", { name: "图层文字" }).fill("审定指标");
-  const layerHandle = layers.getByRole("button", { name: "移动图层 1" });
-  await layerHandle.hover();
-  const handle = await layerHandle.boundingBox();
-  expect(handle).toBeTruthy();
-  await page.mouse.move(handle!.x + 10, handle!.y + 10);
-  await page.mouse.down();
-  await page.mouse.move(handle!.x + 46, handle!.y + 10, { steps: 4 });
-  await page.mouse.up();
-  const left = layers.getByRole("spinbutton", { name: "左边距" });
-  expect(Number(await left.inputValue())).toBeGreaterThan(10);
-  await left.fill("28");
-  await layers.getByRole("button", { name: "应用图层修改" }).click();
-  await page
-    .getByRole("button", { name: "交给 Agent 改", exact: true })
-    .click();
-  await page
-    .getByRole("textbox", { name: "汇报目标或修改要求" })
-    .fill("复用我修改的指标位置");
-  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
-  await page
-    .locator(".presentation-job")
-    .filter({ hasText: "复用我修改的指标位置" })
-    .getByRole("button", { name: "查看方案" })
-    .click();
-  await page.getByRole("button", { name: "采用方案" }).click();
-  await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
-  const delivery = page.getByRole("dialog", { name: "交付检查" });
-  const revisions = new Set<string>();
-  for (const [button, ext] of [
-    ["下载 PPTX", "pptx"],
-    ["下载 PDF", "pdf"],
-    ["下载逐页 PNG", "zip"],
-  ]) {
-    const request = page.waitForRequest((r) =>
-      /\/(pptx|images|pdf)\?revision=\d+$/.test(r.url()),
-    );
+    await visual.getByRole("button", { name: "确认生成 2 页视觉稿" }).click();
+    const accepted = await admission;
+    expect(accepted.status(), await accepted.text()).toBe(202);
+    expect(accepted.request().postDataJSON()).toMatchObject({
+      prompt: direction,
+      pages: expect.any(Array),
+    });
+    expect(accepted.request().postDataJSON().pages).toHaveLength(2);
+    const results = page.getByRole("button", { name: "采用为整页视觉稿" });
+    await expect(results).toHaveCount(2);
+    await results.first().click();
+    await results.first().click();
+    const cards = page.locator(".presentation-page-node");
+    await expect(cards.locator("img")).toHaveCount(2);
+    await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
     const ready = page.waitForEvent("download");
-    await page.getByRole("button", { name: new RegExp(button + "$") }).click();
-    revisions.add(new URL((await request).url()).searchParams.get("revision")!);
-    const file = test.info().outputPath("layered." + ext);
-    await (await ready).saveAs(file);
-    const bytes = await readFile(file);
-    if (ext === "pdf") {
-      const pdf = await PDFDocument.load(bytes);
-      expect(pdf.getPages().map((p) => p.getSize())).toEqual(
-        Array(2).fill({ width: 960, height: 540 }),
+    await page.getByRole("button", { name: "下载 PPTX" }).click();
+    const saved = await ready;
+    const path = test.info().outputPath("image-first.pptx");
+    await saved.saveAs(path);
+    const contents = unzipSync(await readFile(path));
+    for (const i of [1, 2])
+      expect(strFromU8(contents[`ppt/slides/slide${i}.xml`])).toContain(
+        "<p:pic>",
       );
-    } else if (ext === "pptx")
-      expect(strFromU8(unzipSync(bytes)["ppt/slides/slide2.xml"])).toContain(
-        "审定指标",
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+
+    const target = cards.filter({ hasText: "主要内容" });
+    await target.click();
+    await page.getByRole("button", { name: "基于当前视觉稿改图" }).click();
+    const revise = page.getByRole("dialog");
+    await revise
+      .getByRole("textbox", { name: "画面需求" })
+      .fill("保留当前构图，加深背景");
+    const sent = page.waitForRequest(
+      (r) => r.url().endsWith("/visuals") && r.method() === "POST",
+    );
+    await revise.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
+    const edit = (await sent).postDataJSON();
+    expect(edit.editBaseAssetId).toBe(edit.referenceIds[0]);
+    await page
+      .getByRole("button", { name: "采用为整页视觉稿", exact: true })
+      .click();
+    const film = page.getByRole("region", { name: "整稿页序" });
+    const sample = film.locator(".presentation-thumb").last();
+    const other = film.locator(".presentation-thumb").first();
+    await sample.click();
+    const frame = await page.locator(".presentation-selection").boundingBox();
+    expect(frame).toBeTruthy();
+    await page.mouse.move(
+      frame!.x + frame!.width * 0.44,
+      frame!.y + frame!.height * 0.42,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      frame!.x + frame!.width * 0.1,
+      frame!.y + frame!.height * 0.24,
+      { steps: 6 },
+    );
+    await page.mouse.up();
+    const agentText = page.getByRole("textbox", { name: "汇报目标或修改要求" });
+    await agentText.fill("抽取指标文字图层");
+    const req = page.waitForRequest(
+      (r) => r.url().endsWith("/jobs") && r.method() === "POST",
+    );
+    await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+    const body = (await req).postDataJSON();
+    expect(body).toMatchObject({
+      rebuildVisual: "regions",
+      selection: { w: expect.any(Number) },
+    });
+    expect(body.selection.x).toBeCloseTo(10, 0);
+    await other.click();
+    await agentText.fill("另一页未提交的输入");
+    await expect(sample).toContainText("候选待审");
+    await expect(other).toHaveAttribute("aria-current", "page");
+    await expect(agentText).toHaveValue("另一页未提交的输入");
+    await sample.click();
+    await page
+      .locator(".presentation-job")
+      .filter({ hasText: "抽取指标文字图层" })
+      .getByRole("button", { name: "查看方案" })
+      .click();
+    await page.getByRole("button", { name: "采用方案" }).click();
+    const docUrl = new URL("/api" + new URL(page.url()).pathname, page.url())
+      .href;
+    let drop = true;
+    await page.route(docUrl, async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      if (route.request().postData()?.includes("需修订")) {
+        return route.fulfill({
+          status: 400,
+          json: { error: { code: "INVALID_INPUT" } },
+        });
+      }
+      if (!drop) return route.continue();
+      drop = false;
+      await route.fetch();
+      await route.abort("failed");
+    });
+    await expect(page.getByRole("button", { name: "返回画布" })).toBeEnabled();
+    await page.getByRole("textbox", { name: "图层文字" }).fill("回执前修订");
+    await expect(
+      page.getByText("无法连接服务，请检查网络后重试。"),
+    ).toBeVisible();
+    const rejected = page.waitForResponse(
+      (r) => r.url() === docUrl && r.status() === 400,
+    );
+    await page.getByRole("textbox", { name: "图层文字" }).fill("需修订");
+    await other.click();
+    await rejected;
+    await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
+      "需修订",
+    );
+    await page.getByRole("textbox", { name: "图层文字" }).fill("分屏修订");
+    await other.click();
+    await expect(agentText).toHaveValue("另一页未提交的输入");
+    await sample.click();
+    await expect(page.getByRole("textbox", { name: "图层文字" })).toHaveValue(
+      "分屏修订",
+    );
+    await page.getByRole("button", { name: "返回画布" }).click();
+    await page.getByRole("button", { name: "编排本页图层" }).click();
+    const layers = page.getByRole("dialog", { name: "编排本页图层" });
+    await layers.getByRole("textbox", { name: "图层文字" }).fill("审定指标");
+    const layerHandle = layers.getByRole("button", { name: "移动图层 1" });
+    await layerHandle.hover();
+    const handle = await layerHandle.boundingBox();
+    expect(handle).toBeTruthy();
+    await page.mouse.move(handle!.x + 10, handle!.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(handle!.x + 46, handle!.y + 10, { steps: 4 });
+    await page.mouse.up();
+    const left = layers.getByRole("spinbutton", { name: "左边距" });
+    expect(Number(await left.inputValue())).toBeGreaterThan(10);
+    await left.fill("28");
+    await layers.getByRole("button", { name: "应用图层修改" }).click();
+    await page
+      .getByRole("button", { name: "交给 Agent 改", exact: true })
+      .click();
+    await page
+      .getByRole("textbox", { name: "汇报目标或修改要求" })
+      .fill("复用我修改的指标位置");
+    await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+    await page
+      .locator(".presentation-job")
+      .filter({ hasText: "复用我修改的指标位置" })
+      .getByRole("button", { name: "查看方案" })
+      .click();
+    await page.getByRole("button", { name: "采用方案" }).click();
+    await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
+    const delivery = page.getByRole("dialog", { name: "交付检查" });
+    const revisions = new Set<string>();
+    for (const [button, ext] of [
+      ["下载 PPTX", "pptx"],
+      ["下载 PDF", "pdf"],
+      ["下载逐页 PNG", "zip"],
+    ]) {
+      const request = page.waitForRequest((r) =>
+        /\/(pptx|images|pdf)\?revision=\d+$/.test(r.url()),
       );
-    else {
-      const pages = unzipSync(bytes);
-      expect(Object.keys(pages)).toEqual(["slide-01.png", "slide-02.png"]);
-      expect(await sharp(pages["slide-02.png"]).metadata()).toMatchObject({
-        width: 1920,
-        height: 1080,
-      });
+      const ready = page.waitForEvent("download");
+      await page
+        .getByRole("button", { name: new RegExp(button + "$") })
+        .click();
+      revisions.add(
+        new URL((await request).url()).searchParams.get("revision")!,
+      );
+      const file = test.info().outputPath("layered." + ext);
+      await (await ready).saveAs(file);
+      const bytes = await readFile(file);
+      if (ext === "pdf") {
+        const pdf = await PDFDocument.load(bytes);
+        expect(pdf.getPages().map((p) => p.getSize())).toEqual(
+          Array(2).fill({ width: 960, height: 540 }),
+        );
+      } else if (ext === "pptx")
+        expect(strFromU8(unzipSync(bytes)["ppt/slides/slide2.xml"])).toContain(
+          "审定指标",
+        );
+      else {
+        const pages = unzipSync(bytes);
+        expect(Object.keys(pages)).toEqual(["slide-01.png", "slide-02.png"]);
+        expect(await sharp(pages["slide-02.png"]).metadata()).toMatchObject({
+          width: 1920,
+          height: 1080,
+        });
+      }
     }
-  }
-  expect(revisions.size).toBe(1);
-  await delivery.getByRole("button", { name: "关闭", exact: true }).click();
-  await page.getByRole("button", { name: "核对本页视觉稿" }).click();
-  await page.getByRole("button", { name: "请 Agent 核对本页" }).click();
-  await page
-    .locator(".presentation-job")
-    .filter({ hasText: "核对视觉稿中的文字" })
-    .getByRole("button", { name: "查看方案" })
-    .click();
-  await expect(page.getByText("合成页面仅用于验证核对流程。")).toBeVisible();
-  await expect(page.getByRole("button", { name: "采用方案" })).toHaveCount(0);
-  await page.getByRole("button", { name: "关闭", exact: true }).click();
-  await page
-    .getByRole("button", { name: "转为可编辑页面", exact: true })
-    .click();
-  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
-  const candidate = page
-    .locator(".presentation-job")
-    .filter({ hasText: "参考整页视觉稿" });
-  await candidate.getByRole("button", { name: "查看方案" }).click();
-  await page.getByRole("button", { name: "采用方案" }).click();
-  await expect(cards.locator("img")).toHaveCount(1);
-  await expect(target.locator("img")).toHaveCount(0);
-});
+    expect(revisions.size).toBe(1);
+    await delivery.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.getByRole("button", { name: "核对本页视觉稿" }).click();
+    await page.getByRole("button", { name: "请 Agent 核对本页" }).click();
+    await page
+      .locator(".presentation-job")
+      .filter({ hasText: "核对视觉稿中的文字" })
+      .getByRole("button", { name: "查看方案" })
+      .click();
+    await expect(page.getByText("合成页面仅用于验证核对流程。")).toBeVisible();
+    await expect(page.getByRole("button", { name: "采用方案" })).toHaveCount(0);
+    await page.getByRole("button", { name: "关闭", exact: true }).click();
+    await page
+      .getByRole("button", { name: "转为可编辑页面", exact: true })
+      .click();
+    await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+    const candidate = page
+      .locator(".presentation-job")
+      .filter({ hasText: "参考整页视觉稿" });
+    await candidate.getByRole("button", { name: "查看方案" }).click();
+    await page.getByRole("button", { name: "采用方案" }).click();
+    await expect(cards.locator("img")).toHaveCount(1);
+    await expect(target.locator("img")).toHaveCount(0);
+  },
+);
 
 test("inserts an independent page draft and saves undo without removing the source", async ({
   page,
@@ -718,140 +793,148 @@ test("inserts an independent page draft and saves undo without removing the sour
   ).toBeVisible();
 });
 
-test("renders a planned canvas page before it enters the deck", async ({
-  page,
-}) => {
-  await loginAdmin(page);
-  await ensureTestPlanner(page, "canvas-page-planner");
-  await enrollPresentationUser(page);
-  await page.goto("/presentations");
-  await page.getByRole("textbox", { name: "文稿名称" }).fill("画布先行");
-  await page.getByRole("button", { name: "新建演示文稿" }).click();
-  await page
-    .getByRole("textbox", { name: "汇报目标或修改要求" })
-    .fill("把概览和联审顺序各组织成一页。");
-  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
-  await page.getByRole("button", { name: "查看方案" }).click();
-  await page.getByRole("button", { name: "作为独立页稿放到画布" }).click();
-  const drafts = page.locator(".presentation-canvas-page");
-  const strip = page.getByRole("region", { name: "整稿页序" });
-  await expect(drafts).toHaveCount(2);
-  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
-  await drafts.first().getByRole("button", { name: "生成视觉稿" }).click();
-  await page.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
-  await page.getByRole("button", { name: "采用为整页视觉稿" }).click();
-  await expect(
-    drafts.first().locator(".presentation-slide-preview img"),
-  ).toHaveCount(1);
-  await page.reload();
-  await expect(drafts).toHaveCount(2);
-  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
-  await drafts
-    .first()
-    .getByRole("button", { name: "加入整稿…" })
-    .dragTo(strip.getByRole("button", { name: "插入为第 1 页" }));
-  await expect(drafts).toHaveCount(1);
-  await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
-  await page.getByRole("button", { name: "预览整稿" }).click();
-  const preview = page.getByRole("dialog");
-  await expect(preview.locator("figure")).toHaveCount(1);
-  const download = page.waitForEvent("download");
-  await preview.getByRole("button", { name: "导出PPTX" }).click();
-  const file = test.info().outputPath("canvas-selected.pptx");
-  await (await download).saveAs(file);
-  expect(
-    Object.keys(unzipSync(await readFile(file))).filter((n) =>
-      /^ppt\/slides\/slide\d+\.xml$/.test(n),
-    ),
-  ).toHaveLength(1);
-  await page.keyboard.press("Escape");
-  await strip.locator(".presentation-thumb").first().click();
-  await page.getByText("页面设置", { exact: true }).click();
-  await page.getByRole("button", { name: "移回画布" }).click();
-  await expect(drafts).toHaveCount(2);
-  await strip.getByRole("button", { name: "撤销页序操作" }).click();
-  await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
-  const endpoint = "/api" + new URL(page.url()).pathname;
-  const headers = {
-    Origin: new URL(page.url()).origin,
-    "X-CSRF-Token": (await (await page.request.get("/api/auth/me")).json())
-      .csrfToken,
-  };
-  const [job] = (await (await page.request.get(endpoint + "/jobs")).json())
-    .jobs;
-  expect(
-    (
-      await page.request.post(endpoint + "/jobs/" + job.id + "/stage", {
-        headers,
-        data: {},
-      })
-    ).ok(),
-  ).toBe(true);
-  expect(
-    (
-      await page.request.post(endpoint + "/jobs/" + job.id + "/apply", {
-        headers,
-        data: {},
-      })
-    ).status(),
-  ).toBe(409);
-  const snap = await (await page.request.get(endpoint)).json();
-  expect(
-    (
-      await page.request.post(endpoint, {
-        headers,
-        data: {
-          revision: snap.revision,
-          document: {
-            ...snap.document,
-            slides: snap.document.slides.map((s: { id: string }) => ({
-              ...s,
-              locked: true,
-            })),
+visualTest(
+  "renders a planned canvas page before it enters the deck",
+  async ({ page }) => {
+    await loginAdmin(page);
+    await ensureTestPlanner(page, "canvas-page-planner");
+    await enrollPresentationUser(page);
+    await page.goto("/presentations");
+    await page.getByRole("textbox", { name: "文稿名称" }).fill("画布先行");
+    await page.getByRole("button", { name: "新建演示文稿" }).click();
+    await page
+      .getByRole("textbox", { name: "汇报目标或修改要求" })
+      .fill("把概览和联审顺序各组织成一页。");
+    await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+    await page.getByRole("button", { name: "查看方案" }).click();
+    await page.getByRole("button", { name: "作为独立页稿放到画布" }).click();
+    const drafts = page.locator(".presentation-canvas-page");
+    const strip = page.getByRole("region", { name: "整稿页序" });
+    await expect(drafts).toHaveCount(2);
+    await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+    await drafts.first().getByRole("button", { name: "生成视觉稿" }).click();
+    const creating = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url().endsWith("/visuals"),
+    );
+    await page.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
+    const submitted = await creating;
+    expect(submitted.status(), await submitted.text()).toBe(202);
+    await page.getByRole("button", { name: "采用为整页视觉稿" }).click();
+    await expect(
+      drafts.first().locator(".presentation-slide-preview img"),
+    ).toHaveCount(1);
+    await page.reload();
+    await expect(drafts).toHaveCount(2);
+    await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+    await drafts
+      .first()
+      .getByRole("button", { name: "加入整稿…" })
+      .dragTo(strip.getByRole("button", { name: "插入为第 1 页" }));
+    await expect(drafts).toHaveCount(1);
+    await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
+    await page.getByRole("button", { name: "预览整稿" }).click();
+    const preview = page.getByRole("dialog");
+    await expect(preview.locator("figure")).toHaveCount(1);
+    const download = page.waitForEvent("download");
+    await preview.getByRole("button", { name: "导出PPTX" }).click();
+    const file = test.info().outputPath("canvas-selected.pptx");
+    await (await download).saveAs(file);
+    expect(
+      Object.keys(unzipSync(await readFile(file))).filter((n) =>
+        /^ppt\/slides\/slide\d+\.xml$/.test(n),
+      ),
+    ).toHaveLength(1);
+    await page.keyboard.press("Escape");
+    await strip.locator(".presentation-thumb").first().click();
+    await page.getByText("页面设置", { exact: true }).click();
+    await page.getByRole("button", { name: "移回画布" }).click();
+    await expect(drafts).toHaveCount(2);
+    await strip.getByRole("button", { name: "撤销页序操作" }).click();
+    await expect(strip.locator(".presentation-thumb img")).toHaveCount(1);
+    const endpoint = "/api" + new URL(page.url()).pathname;
+    const headers = {
+      Origin: new URL(page.url()).origin,
+      "X-CSRF-Token": (await (await page.request.get("/api/auth/me")).json())
+        .csrfToken,
+    };
+    const [job] = (await (await page.request.get(endpoint + "/jobs")).json())
+      .jobs;
+    expect(
+      (
+        await page.request.post(endpoint + "/jobs/" + job.id + "/stage", {
+          headers,
+          data: {},
+        })
+      ).ok(),
+    ).toBe(true);
+    expect(
+      (
+        await page.request.post(endpoint + "/jobs/" + job.id + "/apply", {
+          headers,
+          data: {},
+        })
+      ).status(),
+    ).toBe(409);
+    const snap = await (await page.request.get(endpoint)).json();
+    expect(
+      (
+        await page.request.post(endpoint, {
+          headers,
+          data: {
+            revision: snap.revision,
+            document: {
+              ...snap.document,
+              slides: snap.document.slides.map((s: { id: string }) => ({
+                ...s,
+                locked: true,
+              })),
+            },
           },
-        },
-      })
-    ).ok(),
-  ).toBe(true);
-  const created = await page.request.post(endpoint + "/jobs", {
-    headers,
-    data: {
-      revision: snap.revision + 1,
-      canvasOnly: true,
-      requestKey: crypto.randomUUID(),
-      instruction: "再做一组独立页稿",
-      materialIds: [],
-    },
-  });
-  expect(created.ok()).toBe(true);
-  const planned = await created.json();
-  await expect
-    .poll(
-      async () =>
-        (await (await page.request.get(endpoint + "/jobs")).json()).jobs.find(
-          (j: { id: string }) => j.id === planned.id,
-        )?.state,
-      { timeout: 15000 },
-    )
-    .toBe("succeeded");
-  expect(
-    (
-      await page.request.post(endpoint + "/jobs/" + planned.id + "/apply", {
-        headers,
-        data: {},
-      })
-    ).status(),
-  ).toBe(409);
-  const staged = await page.request.post(
-    endpoint + "/jobs/" + planned.id + "/stage",
-    { headers, data: {} },
-  );
-  expect(staged.ok()).toBe(true);
-  const updated = await staged.json();
-  expect(updated.document.slides).toHaveLength(1);
-  expect(updated.document.slides[0].locked).toBe(true);
-  expect(updated.document.canvasPages.length).toBeGreaterThan(1);
-});
+        })
+      ).ok(),
+    ).toBe(true);
+    const created = await page.request.post(endpoint + "/jobs", {
+      headers,
+      data: {
+        revision: snap.revision + 1,
+        canvasOnly: true,
+        requestKey: crypto.randomUUID(),
+        instruction: "再做一组独立页稿",
+        materialIds: [],
+      },
+    });
+    expect(created.ok()).toBe(true);
+    const planned = await created.json();
+    await expect
+      .poll(
+        async () =>
+          (await (await page.request.get(endpoint + "/jobs")).json()).jobs.find(
+            (j: { id: string }) => j.id === planned.id,
+          )?.state,
+        { timeout: 15000 },
+      )
+      .toBe("succeeded");
+    expect(
+      (
+        await page.request.post(endpoint + "/jobs/" + planned.id + "/apply", {
+          headers,
+          data: {},
+        })
+      ).status(),
+    ).toBe(409);
+    const staged = await page.request.post(
+      endpoint + "/jobs/" + planned.id + "/stage",
+      { headers, data: {} },
+    );
+    expect(staged.ok()).toBe(true);
+    const updated = await staged.json();
+    expect(updated.document.slides).toHaveLength(1);
+    expect(updated.document.slides[0].locked).toBe(true);
+    expect(updated.document.canvasPages.length).toBeGreaterThan(1);
+  },
+);
 
 test("continues a saved web slide deck in an external MCP client", async ({
   page,

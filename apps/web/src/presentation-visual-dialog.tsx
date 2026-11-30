@@ -12,6 +12,7 @@ import { client } from "./api";
 import { ImageControls } from "./image-controls";
 import {
   initialSettings,
+  presentationImageSize,
   settingsDisplayIssues,
   settingsIssues,
   type ImageSettings,
@@ -74,15 +75,18 @@ export function PresentationVisualDialog({
       };
   const settings =
     overrides ??
-    (fullPage ? { ...defaults, width: 1536, height: 864, count: 1 } : defaults);
+    (fullPage && usage.data
+      ? {
+          ...defaults,
+          ...presentationImageSize(usage.data, defaults.modelKey),
+          count: 1,
+        }
+      : defaults);
   const landscape = settings.width * 9 === settings.height * 16;
-  const displayIssues = usage.data
-    ? settingsDisplayIssues(
-        usage.data,
-        settings,
-        settingsIssues(usage.data, settings, referenceIds.length),
-      )
+  const issues = usage.data
+    ? settingsIssues(usage.data, settings, referenceIds.length)
     : [];
+  const displayIssues = settingsDisplayIssues(usage.data, settings, issues);
   const imageChoices = materials
     .filter((item) => item.kind === "image")
     .filter(
@@ -96,7 +100,7 @@ export function PresentationVisualDialog({
     usage.data &&
     settings.modelKey &&
     settings.format !== "svg" &&
-    !displayIssues.length;
+    !issues.length;
   return (
     <Modal
       title={
@@ -196,13 +200,22 @@ export function PresentationVisualDialog({
       <ImageControls
         value={settings}
         usage={usage.data}
-        onChange={setSettings}
+        onChange={(next) =>
+          setSettings(
+            fullPage && usage.data && next.modelKey !== settings.modelKey
+              ? { ...next, ...presentationImageSize(usage.data, next.modelKey) }
+              : next,
+          )
+        }
         count={false}
         disabled={busy}
         compact
       />
       {fullPage && !landscape && (
-        <Alert type="info" title="整页视觉稿请选择 16:9 的输出尺寸。" />
+        <Alert
+          type="info"
+          title="整页视觉稿需要 16:9 尺寸，请选择支持该比例的模型和规格。"
+        />
       )}
       {usage.error && <Alert type="error" title={usage.error.message} />}
       {settings.format === "svg" && (
