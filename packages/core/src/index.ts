@@ -5,14 +5,8 @@ import type {
   LinkResult,
   TemporaryPasswordResult,
 } from "@tuyile/contracts";
-export class AppError extends Error {
-  constructor(
-    public code: string,
-    public status: number = 400,
-  ) {
-    super(code);
-  }
-}
+import { AppError } from "./errors.js";
+export { AppError } from "./errors.js";
 export interface UserRecord extends UserView {
   passwordHash: string | null;
   mustChangePassword: boolean;

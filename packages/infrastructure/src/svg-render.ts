@@ -1,6 +1,6 @@
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { AppError } from "@tuyile/core";
+import { AppError } from "@tuyile/core/errors";
 import { validateSvg } from "./svg-validation.js";
 let active = 0;
 let renderTail: Promise<void> = Promise.resolve();
@@ -50,6 +50,7 @@ export async function rasterizeSvg(
           env: {
             PATH: process.env.PATH!,
             LANG: "C.UTF-8",
+            UV_THREADPOOL_SIZE: "1",
             VIPS_CONCURRENCY: "1",
             MALLOC_ARENA_MAX: "2",
           },

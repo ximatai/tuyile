@@ -8,6 +8,9 @@
     "@tuyile/contracts": "workspace:*"
   },
   "devDependencies": {},
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./errors": "./src/errors.ts"
+  },
   "license": "Apache-2.0"
 }
