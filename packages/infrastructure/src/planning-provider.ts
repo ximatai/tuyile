@@ -289,10 +289,18 @@ export class CompatiblePlanningProvider implements PlanningProvider {
       phase = "json";
       const json = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       await onUsage?.(parseModelUsage(json?.usage, "planning"));
-      const text = json?.choices?.[0]?.message?.content;
+      const choice = json?.choices?.[0];
+      const truncated =
+        choice?.finish_reason === "length" &&
+        choice.message &&
+        !choice.message.refusal &&
+        (choice.message.tool_calls == null ||
+          (Array.isArray(choice.message.tool_calls) &&
+            !choice.message.tool_calls.length));
+      const text = choice?.message?.content ?? (truncated ? "" : undefined);
       if (
         typeof text !== "string" ||
-        !text.length ||
+        (!text.length && !truncated) ||
         text.length > 64000 ||
         json.choices.length !== 1
       )
@@ -301,6 +309,7 @@ export class CompatiblePlanningProvider implements PlanningProvider {
         typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : null;
       return {
         text,
+        ...(truncated && { outputTruncated: true as const }),
         inputTokens: tokens(json.usage?.prompt_tokens),
         outputTokens: tokens(json.usage?.completion_tokens),
       };

@@ -84,6 +84,20 @@ export class PlanningExecutor {
           "received",
           reply,
         );
+        if (reply.outputTruncated && !reply.text.trim()) {
+          if (!context || repaired || proposed)
+            throw new Error("PLANNING_BUDGET_EXCEEDED");
+          repaired = true;
+          messages = [
+            ...work.messages,
+            {
+              role: "user",
+              content:
+                "上一轮达到输出上限，未返回页面。立即输出紧凑的完整 JSON，只保留必需事实、引用和页数，省去非必要讲者备注。",
+            },
+          ];
+          continue;
+        }
         let decoded: unknown;
         try {
           decoded = JSON.parse(reply.text);

@@ -23,6 +23,7 @@ export type PlanningExecutionConfig = Readonly<{
   maxInputCharacters: number;
 }>;
 export interface PlanningReply {
+  outputTruncated?: true;
   text: string;
   inputTokens: number | null;
   outputTokens: number | null;

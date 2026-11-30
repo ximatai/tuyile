@@ -178,3 +178,29 @@ it("retains token evidence before rejecting invalid planning content", async () 
     }),
   ]);
 });
+
+it("distinguishes an exhausted response with no visible text from malformed model output", async () => {
+  const provider = new CompatiblePlanningProvider(false, async () =>
+    Response.json({
+      choices: [
+        {
+          finish_reason: "length",
+          message: { role: "assistant", content: null, tool_calls: [] },
+        },
+      ],
+      usage: { completion_tokens: 256, prompt_tokens: 100 },
+    }),
+  );
+  const reply = await provider.complete(
+    config,
+    [{ role: "user", content: "Plan" }],
+    256,
+    new AbortController().signal,
+  );
+  expect(reply).toEqual({
+    text: "",
+    outputTruncated: true,
+    outputTokens: 256,
+    inputTokens: 100,
+  });
+});
