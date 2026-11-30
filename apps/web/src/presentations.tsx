@@ -982,8 +982,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     candidate?.rebuildVisual === "proof" &&
     !candidate.draft?.slides[0]?.nativeRegions?.length;
   const currentCandidate =
-    candidate?.revision === load.data.revision ||
-    jobs.data?.jobs.some((j) => j.id === candidate?.id && j.currentProof);
+    candidate?.rebuildVisual === "proof"
+      ? jobs.data?.jobs.some((j) => j.id === candidate.id && j.currentProof)
+      : candidate?.revision === load.data.revision;
   const proofJobs = (jobs.data?.jobs ?? []).filter(
     (j, i, all) =>
       j.currentProof &&

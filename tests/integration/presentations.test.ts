@@ -1280,6 +1280,7 @@ it.each([false, true])(
     const views: Uint8Array[] = [];
     await new PlanningExecutor(agent, {
       complete: async (_c, _m, _b, _s, images) => {
+        expect(images?.every((image) => image.detail === "high")).toBe(true);
         views.push(
           images!.find((i) => i.assetId === "current-page-render")!.bytes,
         );
@@ -1325,6 +1326,25 @@ it.each([false, true])(
         presentations.apply(principal, deck.id, job.id),
       ).rejects.toMatchObject({ code: "PRESENTATION_DRAFT_UNAVAILABLE" });
     } else {
+      const {
+        rows: [stored],
+      } = await fixture.pool.query(
+        "SELECT input FROM planning_jobs WHERE id=$1",
+        [job.id],
+      );
+      await fixture.pool.query(
+        `UPDATE planning_jobs SET input=input || '{"proofKey":"old-policy"}'::jsonb WHERE id=$1`,
+        [job.id],
+      );
+      await expect(
+        presentations.apply(principal, deck.id, job.id),
+      ).rejects.toMatchObject({
+        code: "PRESENTATION_CONFLICT",
+      });
+      await fixture.pool.query(
+        "UPDATE planning_jobs SET input=$2 WHERE id=$1",
+        [job.id, stored.input],
+      );
       const after = await presentations.apply(principal, deck.id, job.id);
       expect(after.document.slides[0].nativeRegions?.[0]).toMatchObject({
         text: "首次交接前",

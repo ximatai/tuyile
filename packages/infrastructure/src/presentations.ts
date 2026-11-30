@@ -71,6 +71,7 @@ function proofKey(doc: PresentationDocument, slideId?: string) {
   return createHash("sha256")
     .update(
       JSON.stringify([
+        "visual-proof-v2",
         render,
         doc.materials.filter((m) => page.sourceIds.includes(m.id)),
       ]),
@@ -466,7 +467,7 @@ class PresentationRepository extends PgCreationContext {
           ...(input.rebuildVisual && {
             rebuildVisual: input.rebuildVisual,
             rebuildGoal: proof
-              ? "对最终合成画面与所给材料做交付审稿。只报告可见的必改错误：数字及单位/分母、事实/门槛/审批状态、权限/操作时点、柱图非零基线、残字、截断或截图遮挡。不要因个人审美或未展示的非必需细节报错。visualFindings 最多12条，每条写明可见位置、错误与正确依据；无问题为 []。slides 只返回一页，沿用原页 title/layout/body/sourceIds/必要图表或图片绑定，不回传已有 nativeRegions。若底图平整且能够安全局部修复，可以为该错误额外返回 nativeRegions（最多4个，百分比 box:{x,y,w,h}，文本用 kind:text、text、六位RGB background 和 color、fontSize 10–90；图表绑定原表、写 appearance.pointLabels，柱图轴须含零）。颜色应匹配紧邻背景，覆盖完整旧字，不遮其他对象。核对权限和时点时逐字摘录。遇锁页、无整页底图、复杂纹理或受保护对象，只报告问题。不要假设修复已经生效。"
+              ? "对最终合成画面与所给材料做交付审稿。只报告可见的必改错误：数字及单位/分母、事实/门槛/审批状态、权限/操作时点、柱图非零基线、残字、截断或截图遮挡。对照原截图，逐个检查整页中的界面：原图之外若另绘了未标为示意的仿制界面，指出具体位置与差异。检查标题栏边缘有无半截字或重复题字，并核对具象图标、箭头、括线表达的对象、步骤及否定范围是否与来源一致。不要因个人审美或未展示的非必需细节报错。visualFindings 最多12条，每条写明可见位置、错误与正确依据；无问题为 []。slides 只返回一页，沿用原页 title/layout/body/sourceIds/必要图表或图片绑定，不回传已有 nativeRegions。若底图平整且能够安全局部修复，可以为该错误额外返回 nativeRegions（最多4个，百分比 box:{x,y,w,h}，文本用 kind:text、text、六位RGB background 和 color、fontSize 10–90；图表绑定原表、写 appearance.pointLabels，柱图轴须含零）。颜色应匹配紧邻背景，覆盖完整旧字，不遮其他对象。核对权限和时点时逐字摘录。遇锁页、无整页底图、复杂纹理或受保护对象，只报告问题。不要假设修复已经生效。"
               : input.rebuildVisual === "check"
                 ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。优先标出待审批与已批准不一致、历史实绩和未来门槛混淆，以及原始证据图被重绘的情况。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
                 : input.rebuildVisual === "page"
@@ -591,11 +592,10 @@ class PresentationRepository extends PgCreationContext {
     )
       throw new AppError("PRESENTATION_DRAFT_UNAVAILABLE", 409);
     if (
-      job.input.revision !== current.revision &&
-      !(
-        job.input.proofKey &&
-        job.input.proofKey === proofKey(current.document, job.input.slideId)
-      )
+      job.input.rebuildVisual === "proof"
+        ? !job.input.proofKey ||
+          job.input.proofKey !== proofKey(current.document, job.input.slideId)
+        : job.input.revision !== current.revision
     )
       throw new AppError("PRESENTATION_CONFLICT", 409);
     const selected = new Set(job.input.materialIds);

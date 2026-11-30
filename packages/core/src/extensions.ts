@@ -29,6 +29,7 @@ export interface PlanningReply {
   outputTokens: number | null;
 }
 export interface PlanningImage {
+  detail?: "high";
   assetId: string;
   bytes: Uint8Array;
 }

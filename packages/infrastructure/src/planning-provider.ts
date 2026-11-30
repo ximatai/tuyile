@@ -240,7 +240,7 @@ export class CompatiblePlanningProvider implements PlanningProvider {
                       type: "image_url",
                       image_url: {
                         url: `data:image/webp;base64,${Buffer.from(image.bytes).toString("base64")}`,
-                        detail: "low",
+                        detail: image.detail ?? "low",
                       },
                     },
                   ]),

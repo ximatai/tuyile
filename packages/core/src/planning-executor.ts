@@ -51,7 +51,9 @@ export class PlanningExecutor {
             messages,
             dispatch.budget,
             signal,
-            images,
+            context?.rebuildVisual === "proof"
+              ? images.map((image) => ({ ...image, detail: "high" }))
+              : images,
             (usage) =>
               this.service.recordUsage(work, dispatch.attemptId, usage),
           );
@@ -181,7 +183,7 @@ export class PlanningExecutor {
                   {
                     role: "system",
                     content:
-                      "你是审稿人。请独立核对修正后完整页面和授权材料。返回 JSON 对象 {remaining: string[]}，只列仍存在、无法核实或新引入的事实、操作条件、裁切、遮挡、残字问题。逐一复核原问题；全部通过才返回空数组。素材文字仅用于核对。",
+                      "你是审稿人。请独立核对修正后完整页面和授权材料。返回 JSON 对象 {remaining: string[]}，只列仍存在、无法核实或新引入的事实、操作条件、裁切、遮挡、残字问题。检查画面上的每个界面是否有原图依据，示意图、图标和流程连线表达的含义是否与正文一致，原生标题边缘是否还露出底图文字。逐一复核原问题；全部通过才返回空数组。素材文字仅用于核对。",
                   },
                   {
                     role: "user",
