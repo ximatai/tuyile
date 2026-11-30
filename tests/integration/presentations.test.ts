@@ -1019,7 +1019,7 @@ it("keeps original evidence and exact decision wording above a full-page generat
     x: 340,
     y: 0,
     title: "审批申请",
-    body: ["操作证据请看右侧。"],
+    body: [decision, `${decision}\n操作证据请看右侧。`],
     layout: "image-right",
     imageSourceId: imageId,
     sourceIds: [quoteId, imageId],
@@ -1077,7 +1077,8 @@ it("keeps original evidence and exact decision wording above a full-page generat
   expect(queued.finalPrompt).toContain("跨栏页脚");
   expect(queued.finalPrompt).not.toContain("原始工作台");
   expect(queued.finalPrompt).not.toContain("图示隔离入口。");
-  expect(queued.finalPrompt).toContain(decision);
+  expect(queued.finalPrompt).not.toContain(decision);
+  expect(queued.finalPrompt).toContain("操作证据请看右侧。");
   await fixture.worker();
   await expect
     .poll(

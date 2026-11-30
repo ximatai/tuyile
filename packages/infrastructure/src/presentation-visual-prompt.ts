@@ -69,6 +69,7 @@ export function fullPageVisualPrompt(
   );
   const chart = page.chart && tables.get(page.chart.sourceId);
   const focus = page.expression?.focus;
+  const nativeHeading = useProtectedLayout(page) && page.deliveryText?.quote;
   const sources = new Map(
     document.materials.map((source) => [source.id, source]),
   );
@@ -95,28 +96,33 @@ export function fullPageVisualPrompt(
     "只在未预留的空间绘制内容。不得把待审、拟议、试点申请和未来门槛写成已批准、已实施或已达标，也不要擅自改变否定和不等号。",
     ...(useProtectedLayout(page) && hasDeliveryEvidence(page)
       ? [
-          `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。平台叠加截图及图注。标题、正文、图例、线条和装饰全部收在左栏（从左边缘到页面宽度的 48%），右侧从顶到底只延续背景底色或纹理。不要画预留框、卡片、描边、投影、占位标签、跨栏页脚或通栏横幅。不要重画界面、按钮或截图内文字。`,
+          `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。平台叠加截图及图注。${nativeHeading ? "" : "标题、"}正文、图例、线条和装饰全部收在左栏（从左边缘到页面宽度的 48%），右侧从顶到底只延续背景底色或纹理。不要画预留框、卡片、描边、投影、占位标签、跨栏页脚或通栏横幅。不要重画界面、按钮或截图内文字。左栏只做文字说明，不画第二个工作台、透视屏幕、窗口、控件或模拟截图。改已有底图时，清除其中仿造该证据的界面。`,
         ]
       : []),
     ...(protectMetrics(page)
       ? [
-          `页面高度 26% 到 58% 的整宽区域由系统写入原表指标和名称。此横带只延续背景，不画框或文字；在上方排标题，下方排解释，不要重复指标卡。`,
+          `页面高度 26% 到 58% 的整宽区域由系统写入原表指标和名称。此横带只延续背景，不画框或文字；${nativeHeading ? "在下方排解释" : "在上方排标题，下方排解释"}，不要重复指标卡。`,
         ]
       : []),
-    ...(useProtectedLayout(page) && page.deliveryText
+    ...(nativeHeading
       ? [
-          `区域 ${JSON.stringify(deliveryHeadingBox)} 是核定文案的整宽标题栏（百分比）。图一乐会写入核定原句。把该区域留空；页面其余部分不要重写该核定语句，尤其不要另写审批状态。`,
+          `区域 ${JSON.stringify(deliveryHeadingBox)} 是核定文案的整宽标题栏（百分比）。系统单独排标题。本次仅生成无标题正文底图，顶部从 0% 到 18% 只延续底色，首个正文对象从 19% 高度以下开始。不要生成标题、副标题、引题或重述正文的摘要，直接从正文开始。改已有底图时，清除底图中重复的标题和残留笔画。`,
         ]
       : []),
-    "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。面向观众的文字使用标题、正文和数据。不要添加资料清单、证据栏、文件名或核验摘录。",
+    "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。只绘制本页分给底图的内容。流程中的状态、动作和否定条件须对应正确的步骤；箭头、分组和括线也须表达相同含义。图示的对象和行业须与材料一致。不要添加资料清单、证据栏、文件名或核验摘录。",
     "参考用途：content 是实物或截图证据；cover-reference、page-reference 仅参考构图或风格；page-draft 是上一稿。不可把参考风格图当成事实。",
     JSON.stringify({
-      title:
-        useProtectedLayout(page) && page.deliveryText ? undefined : page.title,
-      headingPlacedByPlatform: useProtectedLayout(page)
-        ? page.deliveryText?.quote
-        : undefined,
-      body: page.body,
+      title: nativeHeading ? undefined : page.title,
+      body: nativeHeading
+        ? page.body
+            .map((item) =>
+              item
+                .split(/\r?\n/)
+                .filter((line) => line.trim() !== nativeHeading.trim())
+                .join("\n"),
+            )
+            .filter((item) => item.trim())
+        : page.body,
       layout: page.layout,
       theme: document.style,
       chart: page.chart &&
