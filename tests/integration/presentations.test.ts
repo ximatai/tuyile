@@ -1052,6 +1052,9 @@ it("keeps original evidence and exact decision wording above a full-page generat
     quality: "medium",
   });
   expect(queued.finalPrompt).toContain("原始证据图的预留区域");
+  expect(queued.finalPrompt).toContain("跨栏页脚");
+  expect(queued.finalPrompt).not.toContain("原始工作台");
+  expect(queued.finalPrompt).not.toContain("图示隔离入口。");
   expect(queued.finalPrompt).toContain(decision);
   await fixture.worker();
   await expect

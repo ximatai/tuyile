@@ -4,6 +4,7 @@ import {
   deliveryHeadingBox,
   hasDeliveryEvidence,
   needsTextureRepair,
+  readExpressionCell,
   readPresentationChart,
   type PresentationDocument,
   type PresentationSlide,
@@ -29,6 +30,9 @@ export function fullPageVisualState(
     imageAssetId: assetId(page.imageSourceId),
     sourceIds: page.sourceIds,
     deliveryText: page.deliveryText ?? null,
+    evidence: page.expression
+      ? describeSlideEvidence(page.expression, document.materials)
+      : [],
     nativeRegions: page.nativeRegions ?? [],
   };
 }
@@ -45,6 +49,10 @@ export function fullPageVisualPrompt(
     ),
   );
   const chart = page.chart && tables.get(page.chart.sourceId);
+  const focus = page.expression?.focus;
+  const sources = new Map(
+    document.materials.map((source) => [source.id, source]),
+  );
   const referenceRoles = referenceIds.map((id, index) => {
     const source = document.materials.find(
       (item) => item.kind === "image" && item.assetId === id,
@@ -68,7 +76,7 @@ export function fullPageVisualPrompt(
     "只在未预留的空间绘制内容。不得把待审、拟议、试点申请和未来门槛写成已批准、已实施或已达标，也不要擅自改变否定和不等号。",
     ...(useProtectedLayout(page) && hasDeliveryEvidence(page)
       ? [
-          `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。图一乐会覆盖这块区域。不要在页面任何位置重画界面、证据截图、按钮或截图内文字。说明文字放在其左侧。`,
+          `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。平台叠加截图及图注。标题、正文、图例、线条和装饰全部收在左栏（从左边缘到页面宽度的 48%），右侧从顶到底只延续背景底色或纹理。不要画预留框、卡片、描边、投影、占位标签、跨栏页脚或通栏横幅。不要重画界面、按钮或截图内文字。`,
         ]
       : []),
     ...(useProtectedLayout(page) && page.deliveryText
@@ -76,7 +84,7 @@ export function fullPageVisualPrompt(
           `区域 ${JSON.stringify(deliveryHeadingBox)} 是核定文案的整宽标题栏（百分比）。图一乐会写入核定原句。把该区域留空；页面其余部分不要重写该核定语句，尤其不要另写审批状态。`,
         ]
       : []),
-    "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。证据原文仅供核对，不要照抄成长段落。",
+    "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。面向观众的文字使用标题、正文和数据。不要添加资料清单、证据栏、文件名或核验摘录。",
     "参考用途：content 是实物或截图证据；cover-reference、page-reference 仅参考构图或风格；page-draft 是上一稿。不可把参考风格图当成事实。",
     JSON.stringify({
       title:
@@ -92,9 +100,10 @@ export function fullPageVisualPrompt(
           type: page.chart.type,
           ...readPresentationChart(page.chart, chart),
         },
-      evidence:
-        page.expression &&
-        describeSlideEvidence(page.expression, document.materials),
+      metrics:
+        focus?.kind === "metrics"
+          ? focus.cells.map((cell) => readExpressionCell(cell, sources))
+          : undefined,
       referenceRoles,
       nativeRevisions: page.nativeRegions?.map((region) => {
         if (region.kind === "text") return region.text;
