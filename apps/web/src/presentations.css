@@ -151,3 +151,67 @@
   padding-block: 8px;
   border-top: 1px solid #dce6f1;
 }
+.presentation-workspace-body {
+  height: calc(100vh - 303px);
+  min-height: 340px;
+}
+.presentation-strip {
+  padding: 8px 12px;
+  background: white;
+  border: 1px solid #dce6f1;
+  min-width: 0;
+}
+.presentation-strip .presentation-actions > button:last-child {
+  margin-left: auto;
+}
+.presentation-film {
+  display: flex;
+  align-items: stretch;
+  overflow: auto;
+  padding: 5px 0;
+}
+.presentation-thumb {
+  position: relative;
+  width: 142px;
+  flex: none;
+  background: white;
+  border: 1px solid #c7d4df;
+  border-radius: 5px;
+  padding: 3px;
+  cursor: pointer;
+  text-align: left;
+}
+.presentation-thumb[aria-current="page"] {
+  outline: 2px solid #287cb3;
+  outline-offset: -2px;
+}
+.presentation-thumb > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presentation-thumb small {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  background: white;
+  color: #164a74;
+  padding: 1px 4px;
+}
+.presentation-insertion {
+  width: 20px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #206997;
+}
+.presentation-insertion.available {
+  background: #e1f1fc;
+  border: 1px dashed #428abc;
+}
+.presentation-insertion:only-child {
+  width: 145px;
+  min-height: 64px;
+  border: 1px dashed #b8cbdc;
+}

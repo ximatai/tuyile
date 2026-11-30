@@ -35,7 +35,7 @@ test("compose a native PPTX from the independent presentation canvas", async ({
   })
     .png()
     .toBuffer();
-  await page.locator('input[type="file"]').setInputFiles({
+  await page.locator('input[type="file"]').first().setInputFiles({
     name: "产品截图.png",
     mimeType: "image/png",
     buffer: screenshot,
@@ -71,6 +71,19 @@ test("compose a native PPTX from the independent presentation canvas", async ({
   await expect(page.locator(".presentation-page-node")).toHaveCount(2);
   await page.getByRole("button", { name: "前移一页" }).click();
 
+  const rail = page.getByRole("region", { name: "整稿页序" });
+  const previous = await rail
+    .locator(".presentation-thumb span")
+    .allTextContents();
+  await rail.getByRole("button", { name: "撤销页序操作" }).click();
+  await expect(rail.locator(".presentation-thumb").first()).toContainText(
+    "合成工具介绍",
+  );
+  await rail
+    .locator(".presentation-thumb")
+    .last()
+    .dragTo(rail.getByRole("button", { name: "插入为第 1 页" }));
+  await expect(rail.locator(".presentation-thumb span")).toHaveText(previous);
   const download = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出 PPTX" }).click();
   const saved = await download;
@@ -566,4 +579,32 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
   await page.getByRole("button", { name: "采用方案" }).click();
   await expect(cards.locator("img")).toHaveCount(1);
   await expect(target.locator("img")).toHaveCount(0);
+});
+
+test("inserts an independent page draft and saves undo without removing the source", async ({
+  page,
+}) => {
+  await loginAdmin(page);
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("组稿验收");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  const strip = page.getByRole("region", { name: "整稿页序" });
+  const buffer = await sharp({
+    create: { width: 320, height: 180, channels: 3, background: "#325574" },
+  })
+    .png()
+    .toBuffer();
+  await page
+    .locator("input[type=file]")
+    .last()
+    .setInputFiles({ name: "样张.png", mimeType: "image/png", buffer });
+  await page.getByRole("button", { name: "加入整稿…" }).click();
+  await strip.getByRole("button", { name: "插入为第 1 页" }).click();
+  await expect(strip.locator(".presentation-thumb")).toHaveCount(1);
+  await strip.getByRole("button", { name: "撤销页序操作" }).click();
+  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "加入整稿…" })).toBeEnabled();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "加入整稿…" })).toBeVisible();
+  await expect(strip.locator(".presentation-thumb")).toHaveCount(0);
 });

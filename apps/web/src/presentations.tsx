@@ -24,6 +24,7 @@ import {
 } from "@tuyile/ui";
 import {
   layoutPresentationSlide,
+  presentationDocument,
   layersOnNewBackground,
   needsTextureRepair,
   presentationSize,
@@ -53,6 +54,7 @@ import { useSessionState } from "./session-state";
 import { PresentationLayers } from "./presentation-layers";
 import { PresentationDataDialog } from "./presentation-data-dialog";
 import { PresentationVisualDialog } from "./presentation-visual-dialog";
+import { PresentationStrip, pageDragType } from "./presentation-strip";
 import "./presentations.css";
 
 const instructionLimit = 4000;
@@ -411,6 +413,14 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [exportFormat, setExportFormat] = useState<"pptx" | "pdf" | "images">(
     "pptx",
   );
+  const [insertion, setInsertion] = useState<string>();
+  const [orderHistory, setOrderHistory] = useState<
+    {
+      before: PresentationSlide[];
+      after: PresentationSlide[];
+    }[]
+  >([]);
+  const orderUndo = orderHistory.at(-1);
   const [layerEditor, setLayerEditor] = useState(false);
   const [materialDialog, setMaterialDialog] = useState(false);
   const [candidate, setCandidate] = useState<PresentationJob>();
@@ -448,20 +458,27 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       if (!signal.aborted) setBusy(false);
     }
   };
-  const save = useCallback(async () => {
-    const current = load.data;
-    if (!current) throw new Error("文稿尚未加载。");
-    if (!draft) return current;
-    const saved = await api<PresentationSnapshot>(
-      endpoint,
-      draft,
-      lifetime.current!.signal,
-    );
-    state.queries.setQueryData(["presentation", id], saved);
-    setDraft(undefined);
-    setConflict(false);
-    return saved;
-  }, [api, draft, endpoint, id, load.data, state]);
+  const save = useCallback(
+    async (snapshot = draft) => {
+      const current = load.data;
+      if (!current) throw new Error("文稿尚未加载。");
+      if (!snapshot) return current;
+      const saved = await api<PresentationSnapshot>(
+        endpoint,
+        snapshot,
+        lifetime.current!.signal,
+      );
+      state.queries.setQueryData(["presentation", id], saved);
+      setDraft((latest) =>
+        latest && latest !== snapshot
+          ? { ...latest, revision: saved.revision }
+          : undefined,
+      );
+      setConflict(false);
+      return saved;
+    },
+    [api, draft, endpoint, id, load.data, state],
+  );
   useEffect(
     () =>
       state.registerNavigationGuard({
@@ -521,6 +538,57 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               task.outputs.some((output) => !output.deleted))),
       ),
   );
+  const availableDraft = (
+    material: PresentationDocument["materials"][number],
+  ) =>
+    material.kind === "image" &&
+    material.role === "page-draft" &&
+    !document.slides.some((s) => s.fullPageSourceId === material.id);
+  function persistOrder(slides: PresentationSlide[], undo = false) {
+    void run(async () => {
+      const snapshot = {
+        document: presentationDocument.parse({ ...document!, slides }),
+        revision: draft?.revision ?? load.data!.revision,
+      };
+      setOrderHistory((history) =>
+        undo
+          ? history.slice(0, -1)
+          : [
+              ...history.slice(-19),
+              { before: document!.slides, after: snapshot.document.slides },
+            ],
+      );
+      setInsertion(undefined);
+      setDraft(snapshot);
+      await save(snapshot);
+    });
+  }
+  function dropPage(source: string, before?: string) {
+    if (!document || busy || source === before) return;
+    const slide = document.slides.find((s) => s.id === source);
+    const material = document.materials.find(
+      (m) => m.id === source && availableDraft(m),
+    );
+    if (!slide && (!material || document.slides.length >= 30)) return;
+    const slides = document.slides.filter((s) => s.id !== source);
+    const index = before
+      ? slides.findIndex((s) => s.id === before)
+      : slides.length;
+    if (index < 0) return;
+    const page: PresentationSlide = slide ?? {
+      id: crypto.randomUUID(),
+      title: material!.label.slice(0, 100),
+      layout: "text",
+      body: [],
+      sourceIds: [],
+      fullPageSourceId: material!.id,
+      x: material!.x,
+      y: Math.max(-100000, material!.y - 224),
+    };
+    slides.splice(index, 0, page);
+    if (slides.every((s, i) => document.slides[i]?.id === s.id)) return;
+    persistOrder(slides);
+  }
   const nodes: Node[] = [
     ...document.materials.map((material) => ({
       id: material.id,
@@ -530,6 +598,20 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         label: (
           <div className="presentation-material">
             <strong>{material.label}</strong>
+            {availableDraft(material) && (
+              <Button
+                className="nodrag"
+                draggable={!busy}
+                disabled={busy || document.slides.length >= 30}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(pageDragType, material.id);
+                  e.dataTransfer.effectAllowed = "copyMove";
+                }}
+                onClick={() => setInsertion(material.id)}
+              >
+                加入整稿…
+              </Button>
+            )}
             {material.kind === "image" ? (
               <img src={imageUrl(material.assetId)} alt="" draggable={false} />
             ) : material.kind === "text" ? (
@@ -582,7 +664,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       slides[index + delta],
       slides[index],
     ];
-    change({ ...document, slides });
+    persistOrder(slides);
   };
   const addMaterial = (
     value:
@@ -874,6 +956,38 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             >
               <Button disabled={busy || document.materials.length >= 80}>
                 上传图片
+              </Button>
+            </Upload>
+            <Upload
+              accept="image/png,image/jpeg,image/webp"
+              showUploadList={false}
+              disabled={busy || document.materials.length >= 80}
+              beforeUpload={(file) => {
+                void run(async () => {
+                  if (file.size > 20 * 1024 * 1024)
+                    throw new ApiError("INVALID_IMAGE");
+                  const bitmap = await createImageBitmap(file);
+                  const aspect = bitmap.width / bitmap.height;
+                  bitmap.close();
+                  if (Math.abs((aspect * 9) / 16 - 1) > 0.005)
+                    throw new ApiError("PRESENTATION_PAGE_OUTPUT_ASPECT");
+                  const asset = await api<{ id: string }>(
+                    "/images/uploads",
+                    file,
+                    lifetime.current!.signal,
+                  );
+                  addMaterial({
+                    kind: "image",
+                    role: "page-draft",
+                    assetId: asset.id,
+                    label: file.name.slice(0, 100),
+                  });
+                });
+                return false;
+              }}
+            >
+              <Button disabled={busy || document.materials.length >= 80}>
+                导入页面稿
               </Button>
             </Upload>
           </div>
@@ -1774,6 +1888,52 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           )}
         </aside>
       </div>
+      <PresentationStrip
+        slides={document.slides}
+        active={active}
+        busy={busy}
+        pick={insertion}
+        pending={
+          new Set([
+            ...(jobs.data?.jobs ?? [])
+              .filter(
+                (j) =>
+                  j.draft &&
+                  j.appliedRevision === null &&
+                  j.rebuildVisual !== "check" &&
+                  j.revision === load.data.revision,
+              )
+              .flatMap((j) => j.scope ?? (j.slideId ? [j.slideId] : [])),
+            ...(visuals.data?.tasks ?? [])
+              .filter(
+                (t) =>
+                  t.state === "succeeded" &&
+                  t.outputs.some((o) => !o.deleted) &&
+                  t.presentation?.appliedRevision === null,
+              )
+              .map((t) => t.presentation!.slideId),
+          ])
+        }
+        preview={(slide, page) => (
+          <SlidePreview
+            slide={slide}
+            page={page}
+            materials={document.materials}
+            style={document.style}
+          />
+        )}
+        onOpen={(slide) => {
+          setActive(slide.id);
+        }}
+        onDrop={dropPage}
+        onCancel={() => setInsertion(undefined)}
+        onUndo={
+          orderUndo &&
+          JSON.stringify(orderUndo.after) === JSON.stringify(document.slides)
+            ? () => persistOrder(orderUndo.before, true)
+            : undefined
+        }
+      />
       {dataSource?.kind === "data" && (
         <Modal
           title={dataSource.label}
