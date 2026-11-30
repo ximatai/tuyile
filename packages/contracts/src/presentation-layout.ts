@@ -120,6 +120,14 @@ export function layoutPresentationSlide(
         },
       },
     ];
+    for (const region of slide.nativeRegions ?? []) {
+      if (region.sourceBox)
+        elements.push({
+          kind: "fill",
+          color: region.sourceBackground ?? region.background,
+          box: slideBoxFromPercent(region.sourceBox),
+        });
+    }
     if (
       slide.protectedVisual &&
       hasDeliveryEvidence(slide) &&

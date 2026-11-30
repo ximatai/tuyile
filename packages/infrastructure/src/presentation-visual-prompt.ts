@@ -104,7 +104,13 @@ export function fullPageVisualPrompt(
     ...(page.nativeRegions?.length
       ? [
           "正在修改具有独立图层的背景。下列矩形由系统放置可编辑对象，只绘制背景，请勿重复画出这些对象：" +
-            JSON.stringify(page.nativeRegions.map((region) => region.box)),
+            JSON.stringify(
+              page.nativeRegions.map((region) => ({
+                现位置: region.box,
+                要清除旧字或图形并延续周边背景的位置:
+                  region.sourceBox ?? region.box,
+              })),
+            ),
         ]
       : []),
     creativePrompt,

@@ -83,7 +83,14 @@ const regionBox = z
   })
   .refine(({ x, y, w, h }) => x + w <= 100 && y + h <= 100);
 const regionColor = z.string().regex(/^[0-9A-Fa-f]{6}$/);
-const regionBase = { box: regionBox, background: regionColor };
+const regionBase = {
+  box: regionBox,
+  background: regionColor,
+  cleanBackground: z.literal(true).optional(),
+  sourceBox: regionBox.optional(),
+  sourceBackground: regionColor.optional(),
+  editIndex: z.number().int().min(0).max(3).optional(),
+};
 const presentationChartAppearance = z.object({
   axis: z
     .object({
@@ -257,7 +264,9 @@ export const presentationDocument = z
       }
       if (
         slide.nativeRegions &&
-        (!fullPage || !validNativeRegions(slide, sources))
+        (!fullPage ||
+          slide.nativeRegions.some((r) => r.editIndex !== undefined) ||
+          !validNativeRegions(slide, sources))
       )
         ctx.addIssue({
           code: "custom",
@@ -710,7 +719,11 @@ export function repeatedPresentationValues(
       : []),
     ...(slide.nativeRegions ?? []).flatMap((region, index) =>
       region.kind === "text" &&
-      !regions.some((proposal) => regionsOverlap(proposal.box, region.box))
+      !regions.some((proposal) =>
+        proposal.editIndex === undefined
+          ? regionsOverlap(proposal.box, region.box)
+          : proposal.editIndex === index,
+      )
         ? [{ label: `现有可编辑区域 ${index + 1}`, text: region.text }]
         : [],
     ),
@@ -738,27 +751,62 @@ export function mergePresentationRegions(
   prior: PresentationNativeRegion[] | undefined,
   proposed: PresentationNativeRegion[],
 ) {
-  const kept: PresentationNativeRegion[] = [];
-  for (const old of prior ?? []) {
-    const replacement = proposed.find((item) =>
-      regionsOverlap(item.box, old.box),
+  const existing = prior ?? [];
+  const replaced = new Set<number>();
+  const next: PresentationNativeRegion[] = [];
+  for (const {
+    editIndex,
+    cleanBackground: _cleanBackground,
+    sourceBox: _sourceBox,
+    sourceBackground: _sourceBackground,
+    ...item
+  } of proposed) {
+    const matches = existing.flatMap((old, index) =>
+      (
+        editIndex === undefined
+          ? regionsOverlap(item.box, old.box)
+          : index === editIndex
+      )
+        ? [index]
+        : [],
     );
-    if (!replacement) {
-      kept.push(old);
+    if (matches.length > 1 || (editIndex !== undefined && !matches.length))
+      return undefined;
+    const index = matches[0];
+    if (index === undefined) {
+      next.push(item);
       continue;
     }
-    const a = replacement.box,
+    if (replaced.has(index)) return undefined;
+    const old = existing[index];
+    const a = item.box,
       b = old.box;
     if (
-      a.x > b.x ||
-      a.y > b.y ||
-      a.x + a.w < b.x + b.w ||
-      a.y + a.h < b.y + b.h
+      editIndex === undefined &&
+      (a.x > b.x || a.y > b.y || a.x + a.w < b.x + b.w || a.y + a.h < b.y + b.h)
     )
       return undefined;
+    replaced.add(index);
+    const moved = a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h;
+    next.push({
+      ...item,
+      ...(old.cleanBackground && { cleanBackground: true as const }),
+      ...(!old.cleanBackground &&
+        (old.sourceBox || moved) && {
+          sourceBox: old.sourceBox ?? b,
+          sourceBackground: old.sourceBackground ?? old.background,
+        }),
+    });
   }
-  return kept.length + proposed.length <= 4
-    ? [...kept, ...proposed]
+  const merged = [
+    ...existing.filter((_, index) => !replaced.has(index)),
+    ...next,
+  ];
+  return merged.length <= 4 &&
+    !merged.some((item, i) =>
+      merged.slice(0, i).some((other) => regionsOverlap(item.box, other.box)),
+    )
+    ? merged
     : undefined;
 }
 
@@ -881,4 +929,13 @@ export function parsePresentationTable(text: string) {
   }
   const parsed = presentationTableRows.safeParse(rows);
   return parsed.success ? parsed.data : undefined;
+}
+
+export function layersOnNewBackground(
+  regions: PresentationSlide["nativeRegions"],
+) {
+  return regions?.map(({ sourceBox, sourceBackground, ...layer }) => ({
+    ...layer,
+    cleanBackground: true as const,
+  }));
 }

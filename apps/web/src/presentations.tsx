@@ -24,6 +24,7 @@ import {
 } from "@tuyile/ui";
 import {
   layoutPresentationSlide,
+  layersOnNewBackground,
   presentationSize,
   presentationImageRoles,
   presentationStyles,
@@ -48,6 +49,7 @@ import {
 } from "@tuyile/contracts";
 import { ApiError, client } from "./api";
 import { useSessionState } from "./session-state";
+import { PresentationLayers } from "./presentation-layers";
 import { PresentationDataDialog } from "./presentation-data-dialog";
 import { PresentationVisualDialog } from "./presentation-visual-dialog";
 import "./presentations.css";
@@ -385,6 +387,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const [layerEditor, setLayerEditor] = useState(false);
   const [materialDialog, setMaterialDialog] = useState(false);
   const [candidate, setCandidate] = useState<PresentationJob>();
   const [active, setActive] = useState<string>();
@@ -1445,6 +1448,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   type="button"
                   disabled={busy || !!activeSlide.locked}
                   onClick={() => {
+                    if (activeSlide.nativeRegions?.length) {
+                      prepareRebuild(activeSlide, "regions");
+                      return;
+                    }
                     setRange([]);
                     setTarget(activeSlide.id);
                     window.document
@@ -1507,6 +1514,14 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   </Button>
                 )}
 
+                {activeSlide.nativeRegions?.length && (
+                  <Button
+                    disabled={busy || activeSlide.locked}
+                    onClick={() => setLayerEditor(true)}
+                  >
+                    编排本页图层
+                  </Button>
+                )}
                 <Button
                   type="button"
                   disabled={busy || !!activeSlide.locked}
@@ -1574,6 +1589,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                           slide={{
                             ...page,
                             fullPageSourceId: output.id,
+                            nativeRegions: layersOnNewBackground(
+                              page.nativeRegions,
+                            ),
                             protectedVisual:
                               task.presentation?.deliveryProtection,
                           }}
@@ -1709,6 +1727,31 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               .map((cells, index) => ({ cells, index }))}
           />
         </Modal>
+      )}
+      {layerEditor && activeSlide?.nativeRegions && (
+        <PresentationLayers
+          key={activeSlide.id}
+          document={document}
+          slide={activeSlide}
+          onCancel={() => setLayerEditor(false)}
+          preview={(slide) => (
+            <SlidePreview
+              slide={slide}
+              page={document.slides.indexOf(activeSlide) + 1}
+              materials={document.materials}
+              style={document.style}
+            />
+          )}
+          onApply={(nativeRegions) => {
+            change({
+              ...document,
+              slides: document.slides.map((s) =>
+                s.id === activeSlide.id ? { ...s, nativeRegions } : s,
+              ),
+            });
+            setLayerEditor(false);
+          }}
+        />
       )}
       {dataDialog && (
         <PresentationDataDialog
