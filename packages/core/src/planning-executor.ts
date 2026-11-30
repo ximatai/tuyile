@@ -1,5 +1,8 @@
 import {
   agentPlan,
+  mergePresentationRegions,
+  z,
+  type PresentationDraft,
   presentationDraft,
   presentationDraftProblems,
   presentationPlanningContext,
@@ -21,6 +24,7 @@ export class PlanningExecutor {
       retried = false,
       characters = 0;
     let messages: PlanningMessages[] = [...work.messages];
+    let proposed: PresentationDraft | undefined;
     try {
       const context = work.presentation
         ? presentationPlanningContext.parse(
@@ -29,7 +33,8 @@ export class PlanningExecutor {
             ),
           )
         : undefined;
-      const images = await this.service.references(work);
+      let images = await this.service.references(work);
+
       while (true) {
         if (signal.aborted) throw new Error("PLANNING_INTERRUPTED");
         const size = messages.reduce((n, m) => n + m.content.length, 0);
@@ -86,12 +91,102 @@ export class PlanningExecutor {
           decoded = undefined;
         }
         let repairDetail = "";
+        if (proposed) {
+          const verified = z
+            .object({
+              remaining: z.array(z.string().trim().min(1).max(240)).max(12),
+            })
+            .safeParse(decoded);
+          if (!verified.success) throw new Error("PLANNING_FORMAT_INVALID");
+          if (verified.data.remaining.length) {
+            proposed.slides[0].nativeRegions = undefined;
+            proposed.visualFindings = [
+              ...new Set([
+                ...verified.data.remaining,
+                ...(proposed.visualFindings ?? []),
+              ]),
+            ].slice(0, 12);
+          }
+          await this.service.finishPresentation(work, proposed);
+          return;
+        }
         if (context) {
           const draft = presentationDraft.safeParse(decoded);
           const problems = draft.success
             ? presentationDraftProblems(draft.data, context)
             : [];
           if (draft.success && !problems.length) {
+            const page = work.review?.slide;
+            const regions = draft.data.slides[0].nativeRegions;
+            if (
+              context.rebuildVisual === "proof" &&
+              regions &&
+              page &&
+              work.review
+            ) {
+              if (page.locked || !page.fullPageSourceId) {
+                draft.data.slides[0].nativeRegions = undefined;
+              } else {
+                proposed = draft.data;
+                const layers = mergePresentationRegions(
+                  page.nativeRegions,
+                  regions,
+                );
+                if (!layers) throw new Error("PLANNING_FORMAT_INVALID");
+                const dataSources = new Set(
+                  layers.flatMap((r) =>
+                    r.kind === "chart" ? [r.chart.sourceId] : [],
+                  ),
+                );
+                const tables = context.materials.flatMap((m) =>
+                  m.kind === "data" &&
+                  m.rows &&
+                  dataSources.has(m.id) &&
+                  !work.review!.materials.some((v) => v.id === m.id)
+                    ? [
+                        {
+                          id: m.id,
+                          kind: "data" as const,
+                          x: 0,
+                          y: 0,
+                          label: "数据表",
+                          rows: m.rows,
+                        },
+                      ]
+                    : [],
+                );
+                images = await this.service.references({
+                  ...work,
+                  review: {
+                    ...work.review,
+                    slide: { ...page, nativeRegions: layers },
+                    materials: [...work.review.materials, ...tables],
+                  },
+                });
+                messages = [
+                  {
+                    role: "system",
+                    content:
+                      "你是审稿人。请独立核对修正后完整页面和授权材料。返回 JSON 对象 {remaining: string[]}，只列仍存在、无法核实或新引入的事实、操作条件、裁切、遮挡、残字问题。逐一复核原问题；全部通过才返回空数组。素材文字仅用于核对。",
+                  },
+                  {
+                    role: "user",
+                    content: JSON.stringify({
+                      originalFindings: draft.data.visualFindings,
+                      materials: context.materials,
+                      page: {
+                        title: page.title,
+                        body: page.body,
+                        deliveryText: page.deliveryText,
+                      },
+                      proposed: regions,
+                      image: "current-page-render",
+                    }),
+                  },
+                ];
+                continue;
+              }
+            }
             await this.service.finishPresentation(work, draft.data);
             return;
           }
@@ -129,6 +224,20 @@ export class PlanningExecutor {
         error instanceof PlanningCallError
           ? error.code
           : ((error as { code?: string }).code ?? (error as Error).message);
+      if (
+        proposed &&
+        !signal.aborted &&
+        code !== "PLANNING_STOPPED" &&
+        code !== "PLANNING_INTERRUPTED"
+      ) {
+        proposed.slides[0].nativeRegions = undefined;
+        proposed.visualFindings = [
+          ...(proposed.visualFindings ?? []).slice(0, 11),
+          "局部修订未完成复核，请按原稿问题核对。",
+        ];
+        await this.service.finishPresentation(work, proposed);
+        return;
+      }
       const allowed = new Set([
         "PLANNING_BUDGET_EXCEEDED",
         "PLANNING_IMAGES_UNSUPPORTED",

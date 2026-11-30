@@ -57,11 +57,26 @@ type JobRow = {
   input: PresentationAgentInput & {
     scope?: string[];
     appliedToCanvas?: boolean;
+    proofKey?: string;
   };
   presentation_draft: PresentationJob["draft"];
   presentation_applied_revision: number | null;
 };
 
+function proofKey(doc: PresentationDocument, slideId?: string) {
+  const index = doc.slides.findIndex((s) => s.id === slideId);
+  if (index < 0) return;
+  const page = doc.slides[index];
+  const render = presentationPageRenderInput(doc, page, index + 1);
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        render,
+        doc.materials.filter((m) => page.sourceIds.includes(m.id)),
+      ]),
+    )
+    .digest("hex");
+}
 const summary = (row: PresentationRow) => ({
   id: row.id,
   name: row.name,
@@ -280,7 +295,9 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("NOT_FOUND", 404);
     if (
       scoped &&
-      (!selectedSlides.length || selectedSlides.some((slide) => slide.locked))
+      (!selectedSlides.length ||
+        (input.rebuildVisual !== "proof" &&
+          selectedSlides.some((slide) => slide.locked)))
     )
       throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
     const scope = scoped ? selectedSlides.map((slide) => slide.id) : undefined;
@@ -313,15 +330,29 @@ class PresentationRepository extends PgCreationContext {
       p,
       input.conversationModelId,
     );
-    const visualAssets = input.vision
-      ? [
-          ...new Set(
-            materials.flatMap((material) =>
-              material.kind === "image" ? [material.assetId] : [],
+    const proof = input.rebuildVisual === "proof";
+    const key =
+      proof && target ? proofKey(current.document, target.id) : undefined;
+    if (
+      proof &&
+      (!target ||
+        selected.size !== target.sourceIds.length ||
+        !target.sourceIds.every((id) => selected.has(id)))
+    )
+      throw new AppError("INVALID_INPUT", 400);
+    const visualAssets =
+      input.vision || proof
+        ? [
+            ...new Set(
+              materials.flatMap((material) =>
+                material.kind === "image" &&
+                (!proof || material.id === target?.imageSourceId)
+                  ? [material.assetId]
+                  : [],
+              ),
             ),
-          ),
-        ]
-      : [];
+          ]
+        : [];
     if (
       input.selection &&
       (input.rebuildVisual !== "regions" ||
@@ -332,7 +363,7 @@ class PresentationRepository extends PgCreationContext {
     if (input.reviewSlide && !target) throw new AppError("NOT_FOUND", 404);
     if (
       input.rebuildVisual &&
-      (!target?.fullPageSourceId ||
+      ((!target?.fullPageSourceId && !proof) ||
         !input.reviewSlide ||
         input.preserveVisual !== false)
     )
@@ -353,6 +384,15 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("PLANNING_REFERENCE_LIMIT", 409);
     if ((visualAssets.length || review) && !provider.supportsImages)
       throw new AppError("PLANNING_IMAGES_UNSUPPORTED", 409);
+    if (key) {
+      const prior = (
+        await this.c.query<JobRow>(
+          "SELECT * FROM planning_jobs WHERE presentation_id=$1 AND input->>'proofKey'=$2 AND state IN ('queued','running','succeeded') ORDER BY created_at DESC LIMIT 1",
+          [id, key],
+        )
+      ).rows[0];
+      if (prior) return jobDto(prior);
+    }
     const budget = await agent.budget(p);
     checkPlanningBudget(budget);
     const plannerSlide = (slide: PresentationDocument["slides"][number]) => ({
@@ -425,8 +465,9 @@ class PresentationRepository extends PgCreationContext {
           style: current.document.style,
           ...(input.rebuildVisual && {
             rebuildVisual: input.rebuildVisual,
-            rebuildGoal:
-              input.rebuildVisual === "check"
+            rebuildGoal: proof
+              ? "对最终合成画面与所给材料做交付审稿。只报告可见的必改错误：数字及单位/分母、事实/门槛/审批状态、权限/操作时点、柱图非零基线、残字、截断或截图遮挡。不要因个人审美或未展示的非必需细节报错。visualFindings 最多12条，每条写明可见位置、错误与正确依据；无问题为 []。slides 只返回一页，沿用原页 title/layout/body/sourceIds/必要图表或图片绑定，不回传已有 nativeRegions。若底图平整且能够安全局部修复，可以为该错误额外返回 nativeRegions（最多4个，百分比 box:{x,y,w,h}，文本用 kind:text、text、六位RGB background 和 color、fontSize 10–90；图表绑定原表、写 appearance.pointLabels，柱图轴须含零）。颜色应匹配紧邻背景，覆盖完整旧字，不遮其他对象。核对权限和时点时逐字摘录。遇锁页、无整页底图、复杂纹理或受保护对象，只报告问题。不要假设修复已经生效。"
+              : input.rebuildVisual === "check"
                 ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。优先标出待审批与已批准不一致、历史实绩和未来门槛混淆，以及原始证据图被重绘的情况。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
                 : input.rebuildVisual === "page"
                   ? "把当前整页视觉稿重建为原生文字、图片或图表对象。以 target 的结构化内容和已授权原始素材为准，参考渲染图的层级、颜色和构图。只返回该页，保留必需事实与口径。原图不作为新页的前景图片。"
@@ -434,8 +475,9 @@ class PresentationRepository extends PgCreationContext {
           }),
           ...(review && {
             renderImageId: "current-page-render",
-            reviewGoal:
-              "检查当前页渲染是否可读，以及文字和图片的位置。依据用户的修改指令返回修订页。",
+            reviewGoal: proof
+              ? "以当前渲染图为准。没有必改错误时不要作修订。"
+              : "检查当前页渲染是否可读，以及文字和图片的位置。依据用户的修改指令返回修订页。",
           }),
           outline: currentPages.map(({ id, title, locked }) => ({
             id,
@@ -452,7 +494,10 @@ class PresentationRepository extends PgCreationContext {
                 ? { rows: data.rows }
                 : {
                     role: data.role ?? "content",
-                    ...(input.vision && { visualAssetId: data.assetId }),
+                    ...((input.vision || proof) &&
+                      visualAssets.includes(data.assetId) && {
+                        visualAssetId: data.assetId,
+                      }),
                   }),
           })),
         }),
@@ -475,6 +520,7 @@ class PresentationRepository extends PgCreationContext {
         inputHash,
         {
           ...input,
+          ...(key && { proofKey: key }),
           ...(scope && { scope }),
           ...(review && { review, visualAssets }),
         },
@@ -499,12 +545,26 @@ class PresentationRepository extends PgCreationContext {
     return jobDto(rows[0]);
   }
   async jobs(p: Principal, id: string) {
-    await this.read(p, id);
-    const { rows } = await this.c.query<JobRow>(
-      "SELECT * FROM planning_jobs WHERE presentation_id=$1 ORDER BY created_at DESC,id LIMIT 30",
-      [id],
+    const current = await this.read(p, id);
+    const keys = new Map(
+      current.document.slides.map((page) => [
+        page.id,
+        proofKey(current.document, page.id),
+      ]),
     );
-    return rows.map(jobDto);
+    const { rows } = await this.c.query<JobRow>(
+      `WITH recent AS (SELECT * FROM planning_jobs WHERE presentation_id=$1 ORDER BY created_at DESC,id LIMIT 30),
+       proofs AS (SELECT DISTINCT ON (input->>'slideId') * FROM planning_jobs WHERE presentation_id=$1 AND input->>'rebuildVisual'='proof' AND input->>'proofKey'=ANY($2::text[]) ORDER BY input->>'slideId',created_at DESC,id)
+       SELECT * FROM (SELECT DISTINCT ON (id) * FROM (SELECT * FROM recent UNION ALL SELECT * FROM proofs) j ORDER BY id) unique_jobs ORDER BY created_at DESC,id`,
+      [id, [...keys.values()]],
+    );
+    return rows.map((r) => ({
+      ...jobDto(r),
+      ...(r.input.proofKey && {
+        currentProof:
+          !!r.input.slideId && r.input.proofKey === keys.get(r.input.slideId),
+      }),
+    }));
   }
   async apply(p: Principal, id: string, jobId: string, canvas = false) {
     const current = await this.read(p, id, true);
@@ -525,10 +585,18 @@ class PresentationRepository extends PgCreationContext {
     if (
       job.state !== "succeeded" ||
       !job.presentation_draft ||
-      job.input.rebuildVisual === "check"
+      job.input.rebuildVisual === "check" ||
+      (job.input.rebuildVisual === "proof" &&
+        !job.presentation_draft.slides[0]?.nativeRegions?.length)
     )
       throw new AppError("PRESENTATION_DRAFT_UNAVAILABLE", 409);
-    if (job.input.revision !== current.revision)
+    if (
+      job.input.revision !== current.revision &&
+      !(
+        job.input.proofKey &&
+        job.input.proofKey === proofKey(current.document, job.input.slideId)
+      )
+    )
       throw new AppError("PRESENTATION_CONFLICT", 409);
     const selected = new Set(job.input.materialIds);
     if (
@@ -586,8 +654,15 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("PRESENTATION_DRAFT_INVALID", 409);
     const result = await this.save(p, id, current.revision, document.data);
     await this.c.query(
-      "UPDATE planning_jobs SET presentation_applied_revision=$2,input=input || jsonb_build_object('appliedToCanvas',$3::boolean) WHERE id=$1",
-      [jobId, result.revision, canvas],
+      "UPDATE planning_jobs SET presentation_applied_revision=$2,input=input || jsonb_build_object('appliedToCanvas',$3::boolean) || jsonb_strip_nulls(jsonb_build_object('proofKey',$4::text)) WHERE id=$1",
+      [
+        jobId,
+        result.revision,
+        canvas,
+        job.input.proofKey
+          ? proofKey(result.document, job.input.slideId)
+          : null,
+      ],
     );
     return result;
   }

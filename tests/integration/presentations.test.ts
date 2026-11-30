@@ -1200,3 +1200,112 @@ it("unlocks textured lettering only after a verified repair to its own backgroun
     true,
   );
 });
+
+it.each([false, true])(
+  "renders a proposed localized proof correction before offering it (unresolved=%s)",
+  async (unresolved) => {
+    const { principal, creation, png } = fixture;
+    const image = await creation.upload(principal, png);
+    const deck = await presentations.create(principal, "交付核对");
+    const source = randomUUID(),
+      background = randomUUID(),
+      slideId = randomUUID();
+    const page = {
+      id: slideId,
+      x: 0,
+      y: 0,
+      title: "交接",
+      layout: "text" as const,
+      body: ["首次交接前"],
+      sourceIds: [source],
+      fullPageSourceId: background,
+    };
+    const saved = await presentations.save(principal, deck.id, deck.revision, {
+      schemaVersion: 1,
+      materials: [
+        {
+          id: background,
+          x: 0,
+          y: 0,
+          kind: "image",
+          assetId: image.id,
+          label: "底图",
+          role: "page-draft",
+        },
+        {
+          id: source,
+          x: 0,
+          y: 0,
+          kind: "text",
+          label: "规程",
+          text: "首次交接前",
+        },
+      ],
+      slides: [page],
+    });
+    const input = {
+      revision: saved.revision,
+      requestKey: randomUUID(),
+      slideId,
+      instruction: "逐项核对",
+      materialIds: [source],
+      reviewSlide: true,
+      preserveVisual: false,
+      rebuildVisual: "proof" as const,
+    };
+    const job = await presentations.submit(principal, deck.id, input);
+    const views: Uint8Array[] = [];
+    await new PlanningExecutor(agent, {
+      complete: async (_c, _m, _b, _s, images) => {
+        views.push(
+          images!.find((i) => i.assetId === "current-page-render")!.bytes,
+        );
+        const result =
+          views.length === 1
+            ? {
+                visualFindings: ["时点错字"],
+                slides: [
+                  {
+                    ...page,
+                    nativeRegions: [
+                      {
+                        kind: "text",
+                        text: "首次交接前",
+                        box: { x: 12, y: 30, w: 60, h: 15 },
+                        color: "111111",
+                        background: "FFFFFF",
+                        fontSize: 26,
+                      },
+                    ],
+                  },
+                ],
+              }
+            : { remaining: unresolved ? ["旧字仍可见"] : [] };
+        return {
+          text: JSON.stringify(result),
+          inputTokens: 100,
+          outputTokens: 100,
+        };
+      },
+    }).execute((await agent.claim([]))!, new AbortController().signal);
+    expect(views).toHaveLength(2);
+    expect(Buffer.compare(views[0], views[1])).not.toBe(0);
+    const [review] = await presentations.jobs(principal, deck.id);
+    expect(review).toMatchObject({
+      id: job.id,
+      state: "succeeded",
+      currentProof: true,
+    });
+    if (unresolved) {
+      expect(review.draft?.visualFindings).toContain("旧字仍可见");
+      await expect(
+        presentations.apply(principal, deck.id, job.id),
+      ).rejects.toMatchObject({ code: "PRESENTATION_DRAFT_UNAVAILABLE" });
+    } else {
+      const after = await presentations.apply(principal, deck.id, job.id);
+      expect(after.document.slides[0].nativeRegions?.[0]).toMatchObject({
+        text: "首次交接前",
+      });
+    }
+  },
+);

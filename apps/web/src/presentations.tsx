@@ -333,7 +333,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     refetchOnMount: "always",
   });
   const jobs = useQuery({
-    queryKey: ["presentation-jobs", id],
+    queryKey: ["presentation-jobs", id, load.data?.revision],
     queryFn: ({ signal }) =>
       api<{ jobs: PresentationJob[] }>(`${endpoint}/jobs`, undefined, signal),
     refetchInterval: (query) =>
@@ -377,6 +377,8 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   }>();
   const [range, setRange] = useState<string[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const proofAdmission = useRef<AbortController | null>(null);
+  const [proofWaiting, setProofWaiting] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
   const [renderReport, setRenderReport] = useState<PresentationRenderReport>();
   const [renderError, setRenderError] = useState("");
@@ -976,15 +978,35 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
     });
   const candidateScope =
     candidate?.scope ?? (candidate?.slideId ? [candidate.slideId] : undefined);
-  const proposed = candidate?.draft
-    ? composePresentationRevision(
-        document,
-        candidate.draft,
-        candidateScope,
-        candidate.preserveVisual !== false,
-        (index) => `candidate-${index}`,
-      )
-    : undefined;
+  const readOnlyProof =
+    candidate?.rebuildVisual === "proof" &&
+    !candidate.draft?.slides[0]?.nativeRegions?.length;
+  const currentCandidate =
+    candidate?.revision === load.data.revision ||
+    jobs.data?.jobs.some((j) => j.id === candidate?.id && j.currentProof);
+  const proofJobs = (jobs.data?.jobs ?? []).filter(
+    (j, i, all) =>
+      j.currentProof &&
+      !all
+        .slice(0, i)
+        .some((other) => other.currentProof && other.slideId === j.slideId),
+  );
+  const pendingProofPages = document.slides.filter(
+    (s) =>
+      !proofJobs.some(
+        (j) => j.slideId === s.id && !["failed", "cancelled"].includes(j.state),
+      ),
+  );
+  const proposed =
+    candidate?.draft && !readOnlyProof
+      ? composePresentationRevision(
+          document,
+          candidate.draft,
+          candidateScope,
+          candidate.preserveVisual !== false,
+          (index) => `candidate-${index}`,
+        )
+      : undefined;
   const visibleCandidate = proposed?.slides.flatMap((slide, index) =>
     !candidateScope ||
     candidateScope.includes(slide.id) ||
@@ -2472,7 +2494,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         title="交付检查"
         width={650}
         open={showPreflight}
-        onCancel={() => setShowPreflight(false)}
+        onCancel={() => {
+          proofAdmission.current?.abort();
+          setShowPreflight(false);
+        }}
         footer={
           <>
             <Button disabled={busy} onClick={() => download("images")}>
@@ -2508,6 +2533,125 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         ) : (
           <Alert type="success" title="版面预检未发现待处理内容" />
         )}
+        <Button
+          disabled={busy || !jobs.data || (!draft && !pendingProofPages.length)}
+          onClick={() =>
+            void run(async () => {
+              const controller = new AbortController();
+              proofAdmission.current = controller;
+              const signal = AbortSignal.any([
+                controller.signal,
+                lifetime.current!.signal,
+              ]);
+              try {
+                const saved = await save();
+                for (const slide of saved.document.slides) {
+                  if (
+                    !draft &&
+                    !pendingProofPages.some((s) => s.id === slide.id)
+                  )
+                    continue;
+                  signal.throwIfAborted();
+                  const requestKey = crypto.randomUUID();
+                  while (true) {
+                    try {
+                      await api(
+                        endpoint + "/jobs",
+                        {
+                          revision: saved.revision,
+                          requestKey,
+                          slideId: slide.id,
+                          materialIds: slide.sourceIds,
+                          rebuildVisual: "proof",
+                          reviewSlide: true,
+                          preserveVisual: false,
+                          instruction:
+                            "核对最终页面，修复可以局部纠正的交付错误。",
+                        },
+                        signal,
+                      );
+                      break;
+                    } catch (err) {
+                      if (
+                        !(err instanceof ApiError) ||
+                        !["SUBMISSION_RATE", "PLANNING_QUEUE_FULL"].includes(
+                          err.code,
+                        )
+                      )
+                        throw err;
+                      setProofWaiting(true);
+                      await jobs.refetch();
+                      await new Promise<void>((resolve, reject) => {
+                        signal.throwIfAborted();
+                        const abort = () => {
+                          clearTimeout(timer);
+                          reject(signal.reason);
+                        };
+                        const timer = setTimeout(() => {
+                          signal.removeEventListener("abort", abort);
+                          resolve();
+                        }, 10000);
+                        signal.addEventListener("abort", abort, { once: true });
+                      });
+                    }
+                  }
+                  setProofWaiting(false);
+                }
+              } catch (err) {
+                if (!controller.signal.aborted) throw err;
+              } finally {
+                proofAdmission.current = null;
+                setProofWaiting(false);
+                await jobs.refetch();
+              }
+            })
+          }
+        >
+          请 Agent 审整稿
+        </Button>
+        {proofWaiting && (
+          <div role="status">
+            正在等待审稿队列。
+            <Button onClick={() => proofAdmission.current?.abort()}>
+              停止提交剩余页
+            </Button>
+          </div>
+        )}
+        {error && showPreflight && <Alert type="error" title={error} />}
+        {!draft && proofJobs.length > 0 && (
+          <p role="status">
+            已审 {proofJobs.filter((j) => j.state === "succeeded").length} /{" "}
+            {document.slides.length} 页
+          </p>
+        )}
+        {!draft &&
+          proofJobs
+            .filter(
+              (j) =>
+                j.appliedRevision === null &&
+                (j.errorCode || j.draft?.visualFindings?.length),
+            )
+            .map((job) => (
+              <div key={job.id}>
+                第 {document.slides.findIndex((s) => s.id === job.slideId) + 1}{" "}
+                页 ·{" "}
+                {job.errorCode
+                  ? errorText(new ApiError(job.errorCode))
+                  : job.draft?.visualFindings?.[0]}
+                {job.draft && (
+                  <Button
+                    onClick={() => {
+                      setShowPreflight(false);
+                      setCandidate(job);
+                    }}
+                  >
+                    {job.draft.slides[0]?.nativeRegions?.length
+                      ? "对照修订"
+                      : "查看问题"}
+                  </Button>
+                )}
+              </div>
+            ))}
         <h3>页面渲染检查</h3>
         <p>按服务端预览的字宽和行高估算文字是否放得下。</p>
         <Button
@@ -2848,14 +2992,15 @@ ${details}`,
         onCancel={() => setCandidate(undefined)}
         footer={
           candidate?.appliedRevision === null &&
-          candidate.rebuildVisual !== "check" ? (
+          candidate.rebuildVisual !== "check" &&
+          !readOnlyProof ? (
             <>
               {!candidate.scope && !candidate.slideId && (
                 <Button
                   disabled={
                     busy ||
                     !!draft ||
-                    candidate.revision !== load.data.revision ||
+                    !currentCandidate ||
                     canvasPages.length + (candidate.draft?.slides.length ?? 0) >
                       30
                   }
@@ -2878,9 +3023,7 @@ ${details}`,
               {!candidate.canvasOnly && (
                 <Button
                   className="primary"
-                  disabled={
-                    busy || !!draft || candidate.revision !== load.data.revision
-                  }
+                  disabled={busy || !!draft || !currentCandidate}
                   onClick={async () => {
                     if (
                       !candidate.slideId &&
@@ -2911,7 +3054,7 @@ ${details}`,
         }
       >
         {candidate?.appliedRevision === null &&
-          (draft || candidate.revision !== load.data.revision) && (
+          (draft || !currentCandidate) && (
             <Alert
               type="warning"
               title="画布已有新修改，请核对后提交新的规划。"
@@ -2983,7 +3126,8 @@ ${details}`,
               title="文字位于纹理背景上。采用方案后，先修复并核对底图，再拖动或修改文字。"
             />
           )}
-        {candidate?.rebuildVisual === "check" &&
+        {(candidate?.rebuildVisual === "check" ||
+          candidate?.rebuildVisual === "proof") &&
           candidate.draft?.visualFindings && (
             <section>
               <h3>视觉稿核对结果</h3>

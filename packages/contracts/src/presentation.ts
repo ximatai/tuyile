@@ -381,7 +381,7 @@ export const presentationAgentInput = z.object({
   vision: z.boolean().optional(),
   reviewSlide: z.boolean().optional(),
   selection: regionBox.optional(),
-  rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
+  rebuildVisual: z.enum(["page", "regions", "check", "proof"]).optional(),
   preserveVisual: z.boolean().optional(),
 });
 export type PresentationAgentInput = z.infer<typeof presentationAgentInput>;
@@ -397,6 +397,7 @@ export interface PresentationSnapshot extends PresentationSummary {
   document: PresentationDocument;
 }
 export interface PresentationJob {
+  currentProof?: boolean;
   canvasOnly?: true;
   id: string;
   state: "queued" | "running" | "succeeded" | "failed" | "cancelled";
@@ -423,7 +424,7 @@ export const presentationPlanningContext = z.object({
     })
     .optional(),
   selection: regionBox.optional(),
-  rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
+  rebuildVisual: z.enum(["page", "regions", "check", "proof"]).optional(),
   retainedDeliverySources: z
     .array(z.object({ slideId: z.uuid(), sourceId: z.uuid() }))
     .optional(),
@@ -458,6 +459,31 @@ export function presentationDraftProblems(
   context: z.infer<typeof presentationPlanningContext>,
 ) {
   const problems: string[] = [];
+  if (context.rebuildVisual === "proof") {
+    const regions = draft.slides[0]?.nativeRegions;
+    if (!draft.visualFindings || (regions && !draft.visualFindings.length))
+      problems.push(
+        "visualFindings · 必须写明具体问题，正常页返回空数组且不提供图层。",
+      );
+    if (
+      regions?.some(
+        (r) =>
+          r.cleanBackground ||
+          r.sourceBox ||
+          (r.kind === "text" && r.texturedBackground),
+      )
+    )
+      problems.push(
+        "nativeRegions · 仅在平整背景作局部覆盖，纹理或需擦除原图的问题只报告。",
+      );
+    problems.push(
+      ...presentationDraftProblems(draft, {
+        ...context,
+        rebuildVisual: regions ? "regions" : "check",
+      }),
+    );
+    return problems;
+  }
   if (context.rebuildVisual === "check" && !draft.visualFindings)
     problems.push(
       "visualFindings · 返回数组，列出画面和依据之间的问题；没有发现时返回空数组。",

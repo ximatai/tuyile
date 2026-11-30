@@ -144,6 +144,7 @@ export class CompatiblePlanningProvider implements PlanningProvider {
             imageSourceId: data ? undefined : image?.id,
           };
           presentation = {
+            ...(input.rebuildVisual === "proof" && { visualFindings: [] }),
             ...(input.rebuildVisual === "check" && {
               visualFindings: ["合成页面仅用于验证核对流程。"],
             }),
