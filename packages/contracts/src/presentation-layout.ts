@@ -2,7 +2,12 @@ import {
   mainImageEvidence,
   readExpressionCell,
 } from "./presentation-expression.js";
-import { readPresentationChart } from "./presentation.js";
+import {
+  readPresentationChart,
+  deliveryHeadingBox,
+  deliveryEvidenceBox,
+  hasDeliveryEvidence,
+} from "./presentation.js";
 import type {
   PresentationDocument,
   PresentationSlide,
@@ -62,12 +67,43 @@ const palettes = {
   },
 };
 
+function slideBoxFromPercent({ x, y, w, h }: SlideBox): SlideBox {
+  return {
+    x: (x * presentationSize.width) / 100,
+    y: (y * presentationSize.height) / 100,
+    w: (w * presentationSize.width) / 100,
+    h: (h * presentationSize.height) / 100,
+  };
+}
+
 export function layoutPresentationSlide(
   slide: PresentationSlide,
   page: number,
   design?: Pick<PresentationDocument, "style" | "materials">,
 ) {
   const palette = palettes[design?.style ?? "engineering"];
+  const imageEvidence = mainImageEvidence(slide);
+  const imageScope =
+    slide.layout === "image-right" ? imageEvidence?.scope : undefined;
+  const followUpSource = design?.materials.find(
+    (material) => material.id === imageEvidence?.followUpSourceId,
+  );
+  const labelCharacters = followUpSource && [
+    ...followUpSource.label.replace(/\s+/g, " "),
+  ];
+  const followUpLabel =
+    labelCharacters &&
+    (labelCharacters.length > 14
+      ? labelCharacters.slice(0, 13).join("") + "…"
+      : labelCharacters.join(""));
+  const followUpScope = imageEvidence?.followUpScope;
+  const scopeCaption =
+    imageScope &&
+    (followUpLabel
+      ? followUpScope
+        ? `图示范围：${imageScope}\n后续：${followUpScope} · ${followUpLabel}`
+        : `图示范围：${imageScope} · 后续依据：${followUpLabel}`
+      : imageScope);
   if (slide.fullPageSourceId) {
     const elements: SlideElement[] = [
       {
@@ -81,14 +117,50 @@ export function layoutPresentationSlide(
         },
       },
     ];
+    if (
+      slide.protectedVisual &&
+      hasDeliveryEvidence(slide) &&
+      slide.imageSourceId
+    ) {
+      const box = slideBoxFromPercent(deliveryEvidenceBox);
+      elements.push(
+        { kind: "fill", color: palette.light, box },
+        {
+          kind: "image",
+          sourceId: slide.imageSourceId,
+          box: scopeCaption ? { ...box, h: box.h - 0.95 } : box,
+        },
+      );
+      if (scopeCaption)
+        elements.push({
+          kind: "text",
+          text: scopeCaption,
+          color: palette.ink,
+          fontSize: 10,
+          box: {
+            x: box.x + 0.09,
+            y: box.y + box.h - 0.88,
+            w: box.w - 0.18,
+            h: 0.78,
+          },
+        });
+    }
+    if (slide.protectedVisual && slide.deliveryText) {
+      const box = slideBoxFromPercent(deliveryHeadingBox);
+      elements.push(
+        { kind: "fill", color: palette.dark, box },
+        {
+          kind: "text",
+          text: slide.deliveryText.quote,
+          color: "FFFFFF",
+          bold: true,
+          fontSize: textColumns(slide.deliveryText.quote) > 43 ? 15 : 20,
+          box: { x: 0.47, y: 0.23, w: 12.35, h: 0.7 },
+        },
+      );
+    }
     for (const region of slide.nativeRegions ?? []) {
-      const { x, y, w, h } = region.box;
-      const box = {
-        x: (x / 100) * presentationSize.width,
-        y: (y / 100) * presentationSize.height,
-        w: (w / 100) * presentationSize.width,
-        h: (h / 100) * presentationSize.height,
-      };
+      const box = slideBoxFromPercent(region.box);
       elements.push({ kind: "fill", color: region.background, box });
       if (region.kind === "text") {
         elements.push({
@@ -116,21 +188,6 @@ export function layoutPresentationSlide(
   const dark = cover || section;
   const image = slide.imageSourceId;
   const chart = slide.chart;
-  const imageEvidence = mainImageEvidence(slide);
-  const imageScope =
-    slide.layout === "image-right" ? imageEvidence?.scope : undefined;
-  const followUpSource = design?.materials.find(
-    (material) => material.id === imageEvidence?.followUpSourceId,
-  );
-  const labelCharacters = followUpSource && [
-    ...followUpSource.label.replace(/\s+/g, " "),
-  ];
-  const followUpLabel =
-    labelCharacters &&
-    (labelCharacters.length > 14
-      ? labelCharacters.slice(0, 13).join("") + "…"
-      : labelCharacters.join(""));
-  const followUpScope = imageEvidence?.followUpScope;
   const wideVisual =
     slide.expression?.focus?.kind === "visual" &&
     slide.body.length <= (imageScope ? 1 : 2) &&
@@ -194,14 +251,24 @@ export function layoutPresentationSlide(
   }
   elements.push({
     kind: "text",
-    text: slide.title,
+    text: slide.deliveryText?.quote ?? slide.title,
     box: {
       x: 0.78,
       y: dark ? 2 : 0.66,
       w: cover ? textWidth : 11.7,
       h: dark ? 1.5 : 1.05,
     },
-    fontSize: dark ? 42 : 32,
+    fontSize: slide.deliveryText
+      ? Math.min(
+          26,
+          Math.floor(
+            ((cover ? textWidth : 11.7) * 134) /
+              textColumns(slide.deliveryText.quote),
+          ),
+        )
+      : dark
+        ? 42
+        : 32,
     color: dark ? "FFFFFF" : palette.ink,
     bold: true,
   });
@@ -253,11 +320,7 @@ export function layoutPresentationSlide(
   if (imageScope)
     elements.push({
       kind: "text",
-      text: followUpLabel
-        ? followUpScope
-          ? `图示范围：${imageScope}\n后续：${followUpScope} · ${followUpLabel}`
-          : `图示范围：${imageScope} · 后续依据：${followUpLabel}`
-        : imageScope,
+      text: scopeCaption!,
       box: followUpSource
         ? { x: 0.78, y: 6.57, w: 11.7, h: 0.43 }
         : { x: 0.78, y: 6.65, w: 11.7, h: 0.27 },

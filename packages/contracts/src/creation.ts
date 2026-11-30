@@ -137,6 +137,7 @@ export interface ImageTask {
     revision: number;
     appliedRevision: number | null;
     visualKind?: "full-page";
+    deliveryProtection?: true;
   };
   requestKey: string;
   state:

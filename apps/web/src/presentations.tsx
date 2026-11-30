@@ -33,6 +33,7 @@ import {
   type PresentationRenderReport,
   describeSlideEvidence,
   hasProtectedPresentationVisual,
+  hasDeliveryEvidence,
   slideEvidence,
   presentationChartDrawing,
   type PresentationVersionSummary,
@@ -1241,6 +1242,65 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               >
                 锁定本页
               </Checkbox>
+              {(activeSlide.deliveryText ||
+                activeSlide.expression?.evidence.some(
+                  (item) =>
+                    item.kind === "quote" &&
+                    item.quote.length <= 85 &&
+                    !/[\r\n]/u.test(item.quote),
+                )) && (
+                <Select
+                  aria-label="送审核定文案"
+                  allowClear
+                  placeholder="选择送审核定文案"
+                  disabled={busy || activeSlide.locked}
+                  value={
+                    activeSlide.deliveryText
+                      ? JSON.stringify(activeSlide.deliveryText)
+                      : undefined
+                  }
+                  options={[
+                    ...new Map(
+                      [
+                        ...(activeSlide.deliveryText
+                          ? [activeSlide.deliveryText]
+                          : []),
+                        ...(activeSlide.expression?.evidence.flatMap((item) =>
+                          item.kind === "quote" &&
+                          item.quote.length <= 85 &&
+                          !/[\r\n]/u.test(item.quote)
+                            ? [{ sourceId: item.sourceId, quote: item.quote }]
+                            : [],
+                        ) ?? []),
+                      ].map((item) => [
+                        JSON.stringify(item),
+                        { label: item.quote, value: JSON.stringify(item) },
+                      ]),
+                    ).values(),
+                  ]}
+                  onChange={(value) =>
+                    change({
+                      ...document,
+                      slides: document.slides.map((item) =>
+                        item.id === activeSlide.id
+                          ? {
+                              ...item,
+                              deliveryText: value
+                                ? JSON.parse(value)
+                                : undefined,
+                              protectedVisual: undefined,
+                              fullPageSourceId: undefined,
+                              nativeRegions: undefined,
+                            }
+                          : item,
+                      ),
+                    })
+                  }
+                />
+              )}
+              {hasDeliveryEvidence(activeSlide) && (
+                <p>整页视觉稿会保留已关联的原始证据图。</p>
+              )}
               {activeSlide.sourceIds.length ? (
                 activeSlide.sourceIds.map((id) => (
                   <div key={id} className="presentation-material-choice">
@@ -1249,7 +1309,14 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     </span>
                     <Button
                       type="button"
-                      disabled={busy || !!activeSlide.locked}
+                      disabled={
+                        busy ||
+                        !!activeSlide.locked ||
+                        activeSlide.deliveryText?.sourceId === id ||
+                        (activeSlide.protectedVisual &&
+                          hasDeliveryEvidence(activeSlide) &&
+                          id === activeSlide.imageSourceId)
+                      }
                       onClick={() =>
                         change({
                           ...document,
@@ -1464,18 +1531,47 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     {task.errorCode && (
                       <small>{new ApiError(task.errorCode).message}</small>
                     )}
-                    {output && (
-                      <img
-                        className="presentation-visual-result"
-                        src={imageUrl(output.id)}
-                        alt={fullPage ? "生成的整页视觉稿" : "生成的配图"}
-                      />
-                    )}
+                    {output &&
+                      (fullPage && page ? (
+                        <SlidePreview
+                          slide={{
+                            ...page,
+                            fullPageSourceId: output.id,
+                            protectedVisual:
+                              task.presentation?.deliveryProtection,
+                            nativeRegions: undefined,
+                          }}
+                          page={document.slides.indexOf(page) + 1}
+                          materials={[
+                            ...document.materials,
+                            {
+                              kind: "image",
+                              id: output.id,
+                              assetId: output.id,
+                              role: "page-draft",
+                              x: 0,
+                              y: 0,
+                              label: "生成的整页视觉稿",
+                            },
+                          ]}
+                          style={document.style}
+                        />
+                      ) : (
+                        <img
+                          className="presentation-visual-result"
+                          src={imageUrl(output.id)}
+                          alt="生成的配图"
+                        />
+                      ))}
                     {fullPage && page && (
                       <details>
                         <summary>核对画布上的文案和数据</summary>
                         <SlidePreview
-                          slide={{ ...page, fullPageSourceId: undefined }}
+                          slide={{
+                            ...page,
+                            fullPageSourceId: undefined,
+                            protectedVisual: undefined,
+                          }}
                           page={document.slides.indexOf(page) + 1}
                           materials={document.materials}
                           style={document.style}

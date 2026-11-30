@@ -4,6 +4,7 @@ import {
   matchesSlideExpression,
   slideExpression,
   slideExpressionProblem,
+  type SlideExpression,
 } from "./presentation-expression.js";
 
 export const presentationLayouts = [
@@ -99,6 +100,39 @@ export const presentationNativeRegion = z.discriminatedUnion("kind", [
 ]);
 export type PresentationNativeRegion = z.infer<typeof presentationNativeRegion>;
 
+export const deliveryHeadingBox = { x: 0, y: 0, w: 100, h: 15 };
+export const deliveryEvidenceBox = { x: 53, y: 19, w: 44, h: 67 };
+const deliveryText = z.object({
+  sourceId: z.uuid(),
+  quote: plainText(85).refine((value) => !/[\r\n]/u.test(value)),
+});
+export function hasDeliveryEvidence(slide: {
+  imageSourceId?: string;
+  layout?: string;
+  expression?: SlideExpression;
+}) {
+  return (
+    slide.layout === "image-right" &&
+    !!slide.imageSourceId &&
+    !!slide.expression?.evidence.some(
+      (item) => item.kind === "image" && item.sourceId === slide.imageSourceId,
+    )
+  );
+}
+export function protectedVisualBoxes(slide: {
+  imageSourceId?: string;
+  layout?: string;
+  expression?: SlideExpression;
+  deliveryText?: z.infer<typeof deliveryText>;
+  protectedVisual?: true;
+}) {
+  if (!slide.protectedVisual) return [];
+  return [
+    ...(slide.deliveryText ? [deliveryHeadingBox] : []),
+    ...(hasDeliveryEvidence(slide) ? [deliveryEvidenceBox] : []),
+  ];
+}
+
 const slideContent = z.object({
   title: plainText(100),
   layout: z.enum(presentationLayouts),
@@ -107,6 +141,7 @@ const slideContent = z.object({
   sourceIds: z.array(z.uuid()).max(16),
   imageSourceId: z.uuid().optional(),
   visualPrompt: plainText(1200).optional(),
+  deliveryText: deliveryText.optional(),
   expression: slideExpression.optional(),
   chart: presentationChart.optional(),
   nativeRegions: z.array(presentationNativeRegion).min(1).max(4).optional(),
@@ -117,6 +152,7 @@ export const presentationSlide = slideContent.extend({
   x: materialBase.shape.x,
   y: materialBase.shape.y,
   fullPageSourceId: z.uuid().optional(),
+  protectedVisual: z.literal(true).optional(),
   locked: z.boolean().optional(),
 });
 
@@ -193,6 +229,30 @@ export const presentationDocument = z
           code: "custom",
           path: ["slides", index, "nativeRegions"],
           message: "Invalid editable region on full-page visual",
+        });
+      if (!matchesDeliveryText(slide, sources))
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "deliveryText"],
+          message: "Delivery text must quote a linked text source verbatim",
+        });
+      if (slide.protectedVisual && !fullPage)
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "protectedVisual"],
+          message: "Expected an adopted page image",
+        });
+      if (
+        slide.nativeRegions?.some((region) =>
+          protectedVisualBoxes(slide).some((box) =>
+            regionsOverlap(box, region.box),
+          ),
+        )
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "nativeRegions"],
+          message: "Region overlaps protected slide content",
         });
       if (!matchesSlideExpression(slide, sources))
         ctx.addIssue({
@@ -286,11 +346,15 @@ export const presentationPlanningContext = z.object({
   target: z
     .object({
       id: z.uuid(),
+      protectedBoxes: z.array(regionBox).optional(),
       sourceIds: z.array(z.uuid()).optional(),
       nativeRegions: z.array(presentationNativeRegion).optional(),
     })
     .optional(),
   rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
+  retainedDeliverySources: z
+    .array(z.object({ slideId: z.uuid(), sourceId: z.uuid() }))
+    .optional(),
   retainedImageId: z.uuid().optional(),
   retainedImages: z
     .array(z.object({ slideId: z.uuid(), imageId: z.uuid() }))
@@ -343,6 +407,12 @@ export function presentationDraftProblems(
   const reserved = new Set(origins);
   const retained = new Map(
     context.retainedImages?.map((image) => [image.slideId, image.imageId]),
+  );
+  const retainedDelivery = new Map(
+    context.retainedDeliverySources?.map((item) => [
+      item.slideId,
+      item.sourceId,
+    ]),
   );
   for (const [index, slide] of draft.slides.entries()) {
     const location = `slides.${index}`;
@@ -401,6 +471,28 @@ export function presentationDraftProblems(
         );
     }
 
+    const deliverySource = page && retainedDelivery.get(page);
+    if (
+      deliverySource &&
+      !slide.sourceIds.includes(deliverySource) &&
+      slide.sourceIds.length === 16
+    )
+      problems.push(
+        `${location}.sourceIds · 保留已核定文案材料后最多16项，请减少其他引用。`,
+      );
+    if (!matchesDeliveryText(slide, sources))
+      problems.push(
+        `${location}.deliveryText · 须逐字摘录 sourceIds 中的一项文字材料。`,
+      );
+    if (
+      context.target?.protectedBoxes?.some((box) =>
+        slide.nativeRegions?.some((region) => regionsOverlap(box, region.box)),
+      )
+    )
+      problems.push(
+        `${location}.nativeRegions · 调整区域，避开受保护的证据图与核定文案。`,
+      );
+
     if (!validSlideChart(slide, sources))
       problems.push(
         `${location}.chart · 图表须选用授权表格中的有效数值列并列入 sourceIds。`,
@@ -430,7 +522,7 @@ export const presentationRenderInput = z.object({
   slide: presentationSlide,
   page: z.number().int().min(1).max(30),
   style: style.optional(),
-  materials: z.array(presentationMaterial).max(6),
+  materials: z.array(presentationMaterial).max(7),
 });
 export type PresentationRenderInput = z.infer<typeof presentationRenderInput>;
 
@@ -475,6 +567,9 @@ export function presentationPageRenderInput(
       if (slide.fullPageSourceId)
         return (
           item.id === slide.fullPageSourceId ||
+          (slide.protectedVisual &&
+            hasDeliveryEvidence(slide) &&
+            (item.id === slide.imageSourceId || item.id === followUp)) ||
           (item.kind === "data" &&
             slide.nativeRegions?.some(
               (region) =>
@@ -527,6 +622,20 @@ export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
       ]),
     ],
   };
+}
+
+function matchesDeliveryText(
+  slide: { deliveryText?: z.infer<typeof deliveryText>; sourceIds: string[] },
+  sources: ReadonlyMap<string, { kind: string; text?: string }>,
+) {
+  const quote = slide.deliveryText;
+  if (!quote) return true;
+  const source = sources.get(quote.sourceId);
+  return (
+    slide.sourceIds.includes(quote.sourceId) &&
+    source?.kind === "text" &&
+    !!source.text?.includes(quote.quote)
+  );
 }
 
 type RegionBox = PresentationNativeRegion["box"];

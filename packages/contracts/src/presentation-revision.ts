@@ -55,8 +55,15 @@ export function composePresentationRevision(
             ]),
           ],
         };
+      const deliveryText = original?.deliveryText ?? content.deliveryText;
       const slide = {
         ...content,
+        ...(deliveryText && {
+          deliveryText,
+          sourceIds: [
+            ...new Set([...content.sourceIds, deliveryText.sourceId]),
+          ],
+        }),
         id: original?.id ?? newId(index),
         x: original?.x ?? 400 + (index % 4) * 320,
         y: original?.y ?? Math.floor(index / 4) * 240,

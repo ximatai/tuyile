@@ -3,6 +3,7 @@ import type pg from "pg";
 import { isDeepStrictEqual } from "node:util";
 import {
   hasProtectedPresentationVisual,
+  protectedVisualBoxes,
   composeCreativePrompt,
   type PresentationImageInput,
   presentationDocument,
@@ -86,6 +87,7 @@ const systemMessage = `你是图一乐演示文稿 Agent。根据用户的汇报
 返回单个 JSON 对象，顶层可使用 narrative、style、slides。slides 是页面对象数组。每页必须有 title、layout、body、sourceIds，可另有 notes、originId、imageSourceId、visualPrompt、chart、expression。layout 从 cover、section、text、image-right、chart-right 中选一项。
 承担实质内容的页面可提供 expression，其中 purpose 从 explain、compare、sequence、trend、decision、orient 中选一项；evidence 每页最多 8 项，优先保留 1–3 条直接支持本页结论的证据。允许 3 种格式：{"kind":"quote","sourceId":"素材ID","quote":"原文连续摘录"}，{"kind":"cell","sourceId":"表格素材ID","row":1,"column":1}，{"kind":"image","sourceId":"内容图素材ID"}。摘录必须与原文逐字一致，包括空格和标点。表格行列从 0 起算，数据行从 1 开始。原生图表已经绑定原表和列，evidence 无需逐个罗列图表单元格。实际截图只能证明画面上可见的内容，区分手册提供的后续步骤。若截图是本页主图，图片证据应加 scope（单行，最多 50 字），写清这张图展示到哪个动作。若演示继续讲图中未展示的步骤且有文字材料可证实，在同一对象加 followUpSourceId，值为 sourceIds 中该手册或说明的素材 ID，并写 followUpScope（单行，最多 45 字），列出画面外由该材料支持的具体动作与文档类型。例如“复核、提交和审批见操作手册”。不要用“见材料”替代动作与文档类型。平台会在图注显示图示范围和后续依据。风格参考不属于证据。可在 gaps 列出最多 4 条影响结论或操作的证据缺口。
 focus 按需提供：text 页面可用 {"kind":"metrics","cells":[{"sourceId":"数据素材ID","row":1,"column":1}]}，平台直接读取原表；也可用 {"kind":"comparison","columns":[{"label":"左","point":0},{"label":"右","point":1}]} 或 {"kind":"sequence","points":[0,1]}，索引指向 body 且必须完整使用正文各项。image-right 可用 {"kind":"visual"} 以原始内容图片作主视觉。证据和焦点来源都必须列入 sourceIds。选择足以说明结论的内容，避免相邻页重复。
+如页面表达当前审批、待批准申请或其他必须原样保留的决策状态，可写 deliveryText: {"sourceId":"已链接的文字素材ID","quote":"含审批或决策状态的连续原文，逐字一致，单行且最多85字"}。送审材料中须保持「拟请批准」与「已经批准」的含义和口径。待批准申请避免用省略状态的「批准」「本次批准范围」作标题。
 notes 与 imageSourceId 可省略。标题最多100字，正文最多6项，每项最多240字，单页来源最多16个。正文亲和简洁，使投影可读。
 sourceIds 只允许引用当前材料提供的 id。只有 cover 和 image-right 可以包含 imageSourceId，它必须出现在 sourceIds 中并属于图片素材；image-right 必须有图。
 整体最多30页。存在 target 时只产出该页的新内容，不处理其他页面。
@@ -325,6 +327,31 @@ class PresentationRepository extends PgCreationContext {
       throw new AppError("PLANNING_IMAGES_UNSUPPORTED", 409);
     const budget = await agent.budget(p);
     checkPlanningBudget(budget);
+    const plannerSlide = (slide: PresentationDocument["slides"][number]) => ({
+      ...slide,
+      expression: slide.expression
+        ? {
+            ...slide.expression,
+            evidence: slide.expression.evidence
+              .filter((item) => selected.has(item.sourceId))
+              .map((item) =>
+                item.kind === "image" &&
+                item.followUpSourceId &&
+                !selected.has(item.followUpSourceId)
+                  ? {
+                      ...item,
+                      followUpSourceId: undefined,
+                      followUpScope: undefined,
+                    }
+                  : item,
+              ),
+          }
+        : undefined,
+      deliveryText:
+        slide.deliveryText && selected.has(slide.deliveryText.sourceId)
+          ? slide.deliveryText
+          : undefined,
+    });
     const messages: PlanningMessages[] = [
       { role: "system", content: systemMessage },
       {
@@ -333,10 +360,22 @@ class PresentationRepository extends PgCreationContext {
           kind: "presentation",
           name: current.name,
           instruction: input.instruction,
-          target,
+          target: target && {
+            ...plannerSlide(target),
+            protectedBoxes: protectedVisualBoxes(target),
+          },
+          retainedDeliverySources: selectedSlides.flatMap((slide) =>
+            slide.deliveryText
+              ? [{ slideId: slide.id, sourceId: slide.deliveryText.sourceId }]
+              : [],
+          ),
           allowedOrigins: scope ?? currentPages.map((slide) => slide.id),
           maxSlides,
-          ...(scope && { scope, selectedSlides, fallbackOrigins: true }),
+          ...(scope && {
+            scope,
+            selectedSlides: selectedSlides.map(plannerSlide),
+            fallbackOrigins: true,
+          }),
           ...(input.preserveVisual !== false && {
             retainedImages: selectedSlides.flatMap((slide) =>
               slide.imageSourceId
@@ -355,7 +394,7 @@ class PresentationRepository extends PgCreationContext {
             rebuildVisual: input.rebuildVisual,
             rebuildGoal:
               input.rebuildVisual === "check"
-                ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
+                ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。优先标出待审批与已批准不一致、历史实绩和未来门槛混淆，以及原始证据图被重绘的情况。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
                 : input.rebuildVisual === "page"
                   ? "把当前整页视觉稿重建为原生文字、图片或图表对象。以 target 的结构化内容和已授权原始素材为准，参考渲染图的层级、颜色和构图。只返回该页，保留必需事实与口径。原图不作为新页的前景图片。"
                   : "对当前整页视觉稿，仅转换用户指定区域。只返回该页，沿用 target 的标题、正文、layout、chart 与引用（加入区域图表的原表 UUID）、不用改变整页构图。nativeRegions 是局部对象数组（1到4个），仅列出本次处理的区域。若需替换现有区域，完整覆盖该区域；系统保留未相交的已有区域。坐标 box:{x,y,w,h} 用整页百分比，原点左上；区域覆盖完整旧对象，互不重叠；background 从区域周围选相近的六位 RGB 颜色，不写 #。文本用 {kind:'text',box,background,text,color,fontSize}，color 六位 RGB，fontSize 10–60；原生图表用 {kind:'chart',box,background,chart}，宽高至少为整页 15%，chart 必须从已授权原表选列。保留来源事实和单位。仅在平整背景的区域使用此功能。",
@@ -537,7 +576,7 @@ class PresentationRepository extends PgCreationContext {
       height: number | null;
       input: PresentationImageInput & {
         finalPrompt?: string;
-        pageVisualSnapshot?: unknown;
+        pageVisualSnapshot?: { deliveryProtectionVersion?: number };
       };
     }>(
       `SELECT t.input,t.state,t.presentation_applied_revision,t.presentation_slide_id,t.presentation_revision,a.id AS asset_id,a.width,a.height
@@ -621,11 +660,16 @@ class PresentationRepository extends PgCreationContext {
             ? {
                 ...item,
                 fullPageSourceId: materialId,
+                protectedVisual:
+                  task.input.pageVisualSnapshot?.deliveryProtectionVersion === 1
+                    ? true
+                    : undefined,
                 nativeRegions: undefined,
               }
             : {
                 ...item,
                 fullPageSourceId: undefined,
+                protectedVisual: undefined,
                 nativeRegions: undefined,
                 layout: item.layout === "cover" ? "cover" : "image-right",
                 sourceIds: [

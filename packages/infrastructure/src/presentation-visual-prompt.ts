@@ -1,5 +1,8 @@
 import {
   describeSlideEvidence,
+  deliveryEvidenceBox,
+  deliveryHeadingBox,
+  hasDeliveryEvidence,
   readPresentationChart,
   type PresentationDocument,
   type PresentationSlide,
@@ -14,11 +17,13 @@ export function fullPageVisualState(
     return material?.kind === "image" ? material.assetId : null;
   };
   return {
+    deliveryProtectionVersion: 1,
     fullPageSourceId: page.fullPageSourceId ?? null,
     imageSourceId: page.imageSourceId ?? null,
     fullPageAssetId: assetId(page.fullPageSourceId),
     imageAssetId: assetId(page.imageSourceId),
     sourceIds: page.sourceIds,
+    deliveryText: page.deliveryText ?? null,
     nativeRegions: page.nativeRegions ?? [],
   };
 }
@@ -47,10 +52,22 @@ export function fullPageVisualPrompt(
   });
   return [
     "生成一整张平面正视的 16:9 演示幻灯片，用于会议投影。自主安排字体、构图、图片、数据和留白。不要画显示器外框。",
+    "只在未预留的空间绘制内容。不得把待审、拟议、试点申请和未来门槛写成已批准、已实施或已达标，也不要擅自改变否定和不等号。",
+    ...(hasDeliveryEvidence(page)
+      ? [
+          `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。图一乐会覆盖这块区域。不要在页面任何位置重画界面、证据截图、按钮或截图内文字。说明文字放在其左侧。`,
+        ]
+      : []),
+    ...(page.deliveryText
+      ? [
+          `区域 ${JSON.stringify(deliveryHeadingBox)} 是核定文案的整宽标题栏（百分比）。图一乐会写入核定原句。把该区域留空；页面其余部分不要重写该核定语句，尤其不要另写审批状态。`,
+        ]
+      : []),
     "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。证据原文仅供核对，不要照抄成长段落。",
     "参考用途：content 是实物或截图证据；cover-reference、page-reference 仅参考构图或风格；page-draft 是上一稿。不可把参考风格图当成事实。",
     JSON.stringify({
-      title: page.title,
+      title: page.deliveryText ? undefined : page.title,
+      headingPlacedByPlatform: page.deliveryText?.quote,
       body: page.body,
       layout: page.layout,
       theme: document.style,

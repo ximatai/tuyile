@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { unzipSync, strFromU8 } from "fflate";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { AgentService, ExtensionService, PlanningExecutor } from "@tuyile/core";
@@ -951,4 +952,109 @@ it("adopts whole-page drafts and converts one region into a native source-bound 
   expect(native.document.slides[0]).toEqual(after.document.slides[0]);
   expect(native.document.slides[1].fullPageSourceId).toBeUndefined();
   expect(native.document.slides[1].nativeRegions).toBeUndefined();
+});
+
+it("keeps original evidence and exact decision wording above a full-page generated background", async () => {
+  const { principal, creation, png } = fixture;
+  const source = await creation.upload(principal, png);
+  const deck = await presentations.create(principal, "待送审");
+  const decision = "拟请批准两条分拨线试点。";
+  const quoteId = randomUUID(),
+    imageId = randomUUID(),
+    slideId = randomUUID();
+  const page: PresentationDocument["slides"][number] = {
+    id: slideId,
+    x: 340,
+    y: 0,
+    title: "审批申请",
+    body: ["操作证据请看右侧。"],
+    layout: "image-right",
+    imageSourceId: imageId,
+    sourceIds: [quoteId, imageId],
+    deliveryText: { sourceId: quoteId, quote: decision },
+    expression: {
+      purpose: "decision",
+      evidence: [{ kind: "image", sourceId: imageId, scope: "图示隔离入口。" }],
+    },
+  };
+  const document: PresentationDocument = {
+    schemaVersion: 1,
+    materials: [
+      {
+        kind: "text",
+        x: 0,
+        y: 0,
+        id: quoteId,
+        label: "签核原文",
+        text: decision,
+      },
+      {
+        kind: "image",
+        x: 0,
+        y: 220,
+        id: imageId,
+        label: "原始工作台",
+        assetId: source.id,
+        role: "content",
+      },
+    ],
+    slides: [page],
+  };
+  const saved = await presentations.save(
+    principal,
+    deck.id,
+    deck.revision,
+    document,
+  );
+  const queued = await creation.submitPresentation(principal, {
+    presentationId: deck.id,
+    slideId,
+    revision: saved.revision,
+    requestKey: randomUUID(),
+    visualKind: "full-page",
+    prompt: "冷链报告",
+    count: 1,
+    referenceIds: [],
+    model: "test-image",
+    width: 1024,
+    height: 576,
+    format: "png",
+    quality: "medium",
+  });
+  expect(queued.finalPrompt).toContain("原始证据图的预留区域");
+  expect(queued.finalPrompt).toContain(decision);
+  await fixture.worker();
+  await expect
+    .poll(
+      async () => (await presentations.visualJobs(principal, deck.id))[0].state,
+    )
+    .toBe("succeeded");
+  const adopted = await presentations.applyVisual(
+    principal,
+    deck.id,
+    queued.id,
+    saved.revision,
+  );
+  expect(adopted.document.slides[0]).toMatchObject({
+    imageSourceId: imageId,
+    protectedVisual: true,
+  });
+  const archive = unzipSync(
+    (await presentations.export(principal, deck.id, adopted.revision)).bytes,
+  );
+  const xml = strFromU8(archive["ppt/slides/slide1.xml"]);
+  expect((xml.match(/<p:pic>/g) ?? []).length).toBe(2);
+  expect(xml).toContain(decision);
+  expect(xml).toContain("图示隔离入口。");
+  expect(xml).not.toContain("已批准");
+  const originalPixels = await sharp(png).removeAlpha().raw().toBuffer();
+  const media = Object.entries(archive).filter(
+    ([name]) => name.startsWith("ppt/media/") && name.endsWith(".png"),
+  );
+  const pixels = await Promise.all(
+    media.map(([, bytes]) => sharp(bytes).removeAlpha().raw().toBuffer()),
+  );
+  expect(pixels.some((candidate) => candidate.equals(originalPixels))).toBe(
+    true,
+  );
 });

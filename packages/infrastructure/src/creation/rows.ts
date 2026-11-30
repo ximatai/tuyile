@@ -17,6 +17,7 @@ export interface TaskRow {
   request_key: string;
   input: ImageWorkInput & {
     finalPrompt?: string;
+    pageVisualSnapshot?: { deliveryProtectionVersion?: number };
     textSources?: import("@tuyile/contracts").TextSource[];
   };
   policy: ImagePolicy;
