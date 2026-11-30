@@ -127,6 +127,9 @@ export class CompatiblePlanningProvider implements PlanningProvider {
             imageSourceId: data ? undefined : image?.id,
           };
           presentation = {
+            ...(input.rebuildVisual === "check" && {
+              visualFindings: ["合成页面仅用于验证核对流程。"],
+            }),
             slides:
               input.target || scope?.length
                 ? [content]

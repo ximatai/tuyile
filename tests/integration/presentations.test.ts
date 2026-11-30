@@ -689,3 +689,266 @@ it("tells the real planning contract which evidence field exceeded its limit", a
     state: "succeeded",
   });
 });
+
+it("adopts whole-page drafts and converts one region into a native source-bound chart", async () => {
+  const { principal, creation } = fixture;
+  const deck = await presentations.create(principal, "视觉稿与可编辑页");
+  const sourceId = randomUUID();
+  const coverId = randomUUID();
+  const reportId = randomUUID();
+  const source = {
+    id: sourceId,
+    x: 0,
+    y: 0,
+    label: "维修台账",
+    kind: "data" as const,
+    rows: [
+      ["季度", "维修（件）"],
+      ["Q1", "164"],
+      ["Q2", "183"],
+    ],
+  };
+  const cover = {
+    id: coverId,
+    x: 340,
+    y: 0,
+    title: "维修工作汇报",
+    layout: "cover" as const,
+    body: ["季度复盘"],
+    sourceIds: [],
+  };
+  const report = {
+    id: reportId,
+    x: 650,
+    y: 0,
+    title: "维修从164件升到183件",
+    layout: "chart-right" as const,
+    body: ["数据使用维修台账"],
+    sourceIds: [sourceId],
+    chart: {
+      type: "line" as const,
+      sourceId,
+      labelColumn: 0,
+      valueColumns: [1],
+    },
+  };
+  const neighbors = Array.from({ length: 5 }, (_, index) => ({
+    ...cover,
+    id: randomUUID(),
+    title: `附录 ${index + 1}`,
+  }));
+  const original = await presentations.save(principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [source],
+    slides: [cover, report, ...neighbors],
+  });
+  const base = {
+    presentationId: deck.id,
+    slideId: reportId,
+    revision: original.revision,
+    requestKey: randomUUID(),
+    visualKind: "full-page" as const,
+    prompt: "适合委员会的整页配色",
+    count: 1 as const,
+    referenceIds: [],
+    model: "test-image",
+    width: 1024,
+    height: 576,
+    format: "png" as const,
+    quality: "medium" as const,
+  };
+  await expect(
+    creation.submitPresentation(principal, { ...base, height: 512 }),
+  ).rejects.toMatchObject({ code: "PRESENTATION_PAGE_ASPECT" });
+  const batch = [report, cover, ...neighbors].map((slide) => ({
+    ...base,
+    slideId: slide.id,
+    requestKey: randomUUID(),
+  }));
+  const [draft, front, ...extra] = await creation.submitPresentationVisuals(
+    principal,
+    batch,
+  );
+  expect(extra).toHaveLength(5);
+  const again = await creation.submitPresentationVisuals(principal, batch);
+  expect(again.map((item) => item.id)).toEqual(
+    [draft, front, ...extra].map((item) => item.id),
+  );
+  const competing = await creation.submitPresentation(principal, {
+    ...base,
+    requestKey: randomUUID(),
+  });
+  expect(draft.finalPrompt).toContain('"values":[164,183]');
+  expect(draft.presentation?.visualKind).toBe("full-page");
+  await fixture.worker();
+  for (const task of [front, draft, competing])
+    await expect
+      .poll(
+        async () =>
+          (await presentations.visualJobs(principal, deck.id)).find(
+            (item) => item.id === task.id,
+          )?.state,
+      )
+      .toBe("succeeded");
+
+  const copy = await presentations.create(principal, "独立视觉稿");
+  const other = await presentations.save(
+    principal,
+    copy.id,
+    copy.revision,
+    original.document,
+  );
+  await creation.submitPresentationVisuals(
+    principal,
+    batch.map((item) => ({
+      ...item,
+      presentationId: other.id,
+      revision: other.revision,
+    })),
+  );
+  const groups = await fixture.pool.query<{ count: string }>(
+    "SELECT count(DISTINCT input->>'submissionGroup') AS count FROM image_tasks WHERE presentation_id=ANY($1::uuid[])",
+    [[deck.id, other.id]],
+  );
+  expect(Number(groups.rows[0].count)).toBe(2);
+  const first = await presentations.applyVisual(
+    principal,
+    deck.id,
+    front.id,
+    original.revision,
+  );
+  const visual = await presentations.applyVisual(
+    principal,
+    deck.id,
+    draft.id,
+    first.revision,
+  );
+  await expect(
+    presentations.applyVisual(
+      principal,
+      deck.id,
+      competing.id,
+      visual.revision,
+    ),
+  ).rejects.toMatchObject({ code: "PRESENTATION_PAGE_STALE" });
+  expect(visual.document.slides[1]).toMatchObject(report);
+  const imageSourceId = visual.document.slides[1].fullPageSourceId!;
+  expect(imageSourceId).toBeTruthy();
+  const before = unzipSync(
+    (await presentations.export(principal, deck.id, visual.revision)).bytes,
+  );
+  expect(strFromU8(before["ppt/slides/slide2.xml"])).toContain("<p:pic>");
+  expect(strFromU8(before["ppt/slides/slide2.xml"])).not.toContain(
+    "graphicFrame",
+  );
+  expect(strFromU8(before["ppt/notesSlides/notesSlide2.xml"])).toContain(
+    "维修台账",
+  );
+
+  const request = {
+    revision: visual.revision,
+    materialIds: [sourceId],
+    slideId: reportId,
+    requestKey: randomUUID(),
+    instruction: "只把右边的趋势图变为可编辑图表。",
+    rebuildVisual: "regions" as const,
+    preserveVisual: false,
+    reviewSlide: true,
+  };
+  const queued = await presentations.submit(principal, deck.id, request);
+  const nativeRegions = [
+    {
+      kind: "chart",
+      box: { x: 54, y: 32, w: 40, h: 48 },
+      chart: report.chart,
+      background: "FFFFFF",
+    },
+  ];
+  const job = await agent.claim([]);
+  let renderAttached = false;
+  await new PlanningExecutor(agent, {
+    complete: async (_config, messages, _budget, _signal, images = []) => {
+      renderAttached = images.some(
+        (item) => item.assetId === "current-page-render",
+      );
+      expect(JSON.parse(messages[1].content).rebuildVisual).toBe("regions");
+      return {
+        text: JSON.stringify({
+          slides: [{ ...report, originId: report.id, nativeRegions }],
+        }),
+        inputTokens: 2,
+        outputTokens: 2,
+      };
+    },
+  }).execute(job!, new AbortController().signal);
+  expect(renderAttached).toBe(true);
+  const after = await presentations.apply(principal, deck.id, queued.id);
+  expect(after.document.slides[0]).toEqual(visual.document.slides[0]);
+  expect(after.document.slides[1]).toMatchObject({
+    ...report,
+    fullPageSourceId: imageSourceId,
+    nativeRegions,
+  });
+  const exported = unzipSync(
+    (await presentations.export(principal, deck.id, after.revision)).bytes,
+  );
+  expect(strFromU8(exported["ppt/slides/slide2.xml"])).toContain("<p:pic>");
+  expect(strFromU8(exported["ppt/slides/slide2.xml"])).toContain(
+    "<p:graphicFrame>",
+  );
+  const chartPath = Object.keys(exported).find((name) =>
+    /^ppt\/charts\/chart\d+\.xml$/u.test(name),
+  )!;
+  expect(chartPath).toBeTruthy();
+  expect(strFromU8(exported[chartPath])).toContain("183");
+
+  const textRegion = {
+    kind: "text",
+    box: { x: 5, y: 35, w: 32, h: 20 },
+    text: "保留右侧图表",
+    background: "FFFFFF",
+    color: "112233",
+    fontSize: 22,
+  };
+  const textJob = await presentations.submit(principal, deck.id, {
+    ...request,
+    revision: after.revision,
+    instruction: "把左边说明改成可编辑",
+    requestKey: randomUUID(),
+  });
+  const secondWork = await agent.claim([]);
+  await new PlanningExecutor(agent, {
+    complete: async () => ({
+      text: JSON.stringify({
+        slides: [
+          { ...report, originId: report.id, nativeRegions: [textRegion] },
+        ],
+      }),
+      inputTokens: 2,
+      outputTokens: 2,
+    }),
+  }).execute(secondWork!, new AbortController().signal);
+  const layered = await presentations.apply(principal, deck.id, textJob.id);
+  expect(layered.document.slides[1].nativeRegions).toEqual([
+    ...nativeRegions,
+    textRegion,
+  ]);
+  const queuedPage = await presentations.submit(principal, deck.id, {
+    ...request,
+    revision: layered.revision,
+    rebuildVisual: "page",
+    requestKey: randomUUID(),
+  });
+  const wholePageJob = await agent.claim([]);
+  await new PlanningExecutor(agent, {
+    complete: async () => ({
+      text: JSON.stringify({ slides: [{ ...report, originId: report.id }] }),
+      inputTokens: 2,
+      outputTokens: 2,
+    }),
+  }).execute(wholePageJob!, new AbortController().signal);
+  const native = await presentations.apply(principal, deck.id, queuedPage.id);
+  expect(native.document.slides[0]).toEqual(after.document.slides[0]);
+  expect(native.document.slides[1].fullPageSourceId).toBeUndefined();
+  expect(native.document.slides[1].nativeRegions).toBeUndefined();
+});

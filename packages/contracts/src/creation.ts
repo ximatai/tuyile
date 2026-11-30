@@ -75,6 +75,7 @@ export const presentationImageInput = imageGenerationFields
     annotation: z.never().optional(),
     presentationId: z.uuid(),
     slideId: z.uuid(),
+    visualKind: z.literal("full-page").optional(),
     revision: z.number().int().min(0).max(2147483646),
     count: z.literal(1),
     format: z.enum(["png", "jpeg", "webp"]),
@@ -135,6 +136,7 @@ export interface ImageTask {
     slideId: string;
     revision: number;
     appliedRevision: number | null;
+    visualKind?: "full-page";
   };
   requestKey: string;
   state:

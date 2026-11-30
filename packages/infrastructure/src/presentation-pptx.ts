@@ -49,6 +49,14 @@ export async function exportPresentationPptx(
     const layout = layoutPresentationSlide(page, index + 1, document);
     slide.background = { color: layout.background };
     for (const element of layout.elements) {
+      if (element.kind === "fill") {
+        slide.addShape(presentation.ShapeType.rect, {
+          ...element.box,
+          line: { transparency: 100 },
+          fill: { color: element.color },
+        });
+        continue;
+      }
       if (element.kind === "text") {
         slide.addText(element.text, {
           ...element.box,

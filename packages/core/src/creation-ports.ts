@@ -58,6 +58,7 @@ export interface TasksRepository {
     tool: ToolBinding,
     textSources?: import("@tuyile/contracts").TextSource[],
     autoPlace?: boolean,
+    submissionGroup?: string,
   ): Promise<ImageTask>;
   tasks(
     p: Principal,

@@ -11,9 +11,11 @@ import {
   type WorkItem,
 } from "./creation.js";
 import { checkAdmissionBudget } from "./creation-policy.js";
-import type { CreationStore } from "./creation-ports.js";
+import { createHash } from "node:crypto";
+import type { CreationStore, CreationUnitOfWork } from "./creation-ports.js";
 import type {
   Principal,
+  PresentationImageInput,
   ImageWorkInput,
   ImagePolicy,
   ProviderInput,
@@ -30,55 +32,97 @@ export class ImageOperations {
     tool: ToolBinding = defaultTool(input),
     external?: ExternalAgentAccess,
   ) {
-    this.registry.validate(tool, input);
+    return this.store.write({ owners: [p.id], queue: true }, (r) =>
+      this.admitIn(r, p, input, tool, external),
+    );
+  }
+  protected async admitPresentationBatch(
+    p: Principal,
+    pages: PresentationImageInput[],
+  ) {
+    const group = {
+      id: createHash("sha256")
+        .update(
+          JSON.stringify([
+            p.workspaceId,
+            p.id,
+            pages[0].presentationId,
+            pages.map((page) => page.requestKey).sort(),
+          ]),
+        )
+        .digest("hex"),
+      accepted: false,
+    };
     return this.store.write({ owners: [p.id], queue: true }, async (r) => {
-      const existing = await r.tasks.existingAdmission(
-        p,
-        input,
-        tool,
-        external,
-      );
-      if (existing) return existing;
-      const textSources =
-        "projectId" in input
-          ? await r.tasks.resolveTextSources(
-              p,
-              input.projectId,
-              input.textNodeIds ?? [],
-              input.textCanvasRevision,
-            )
-          : [];
-      if (composeCreativePrompt({ ...input, textSources }).length > 12000)
-        throw new AppError("PROMPT_TOO_LONG", 400);
-      await r.extensions.registerTools(this.registry.list());
-      await r.extensions.requireTool(tool);
-      const provider = await r.providers.current(input);
-      const snapshot = await r.quota.admission(p, input);
-      checkImageSpec(
-        {
-          ...input,
-          ...(provider.selectionId
-            ? { modelSelectionId: provider.selectionId }
-            : {}),
-        },
-        snapshot.budget.policy,
-        provider.models,
-      );
-      checkImageCapability(input, provider.capabilities);
-      checkAdmissionBudget(snapshot.budget);
-      const task = await r.tasks.insert(
-        p,
-        input,
-        snapshot,
-        provider.id,
-        tool,
-        textSources,
-        !external && "projectId" in input,
-      );
-      await r.quota.reserve(p, task.id, snapshot);
-      await r.assets.pin(p, task.id, input.referenceIds);
-      return task;
+      const tasks = [];
+      for (const input of pages)
+        tasks.push(
+          await this.admitIn(r, p, input, defaultTool(input), undefined, group),
+        );
+      return tasks;
     });
+  }
+  private async admitIn(
+    r: CreationUnitOfWork,
+    p: Principal,
+    input: ImageWorkInput,
+    tool: ToolBinding,
+    external?: ExternalAgentAccess,
+    group?: { id: string; accepted: boolean },
+  ) {
+    this.registry.validate(tool, input);
+    const existing = await r.tasks.existingAdmission(p, input, tool, external);
+    if (existing) return existing;
+    const textSources =
+      "projectId" in input
+        ? await r.tasks.resolveTextSources(
+            p,
+            input.projectId,
+            input.textNodeIds ?? [],
+            input.textCanvasRevision,
+          )
+        : [];
+    if (composeCreativePrompt({ ...input, textSources }).length > 12000)
+      throw new AppError("PROMPT_TOO_LONG", 400);
+    await r.extensions.registerTools(this.registry.list());
+    await r.extensions.requireTool(tool);
+    const provider = await r.providers.current(input);
+    const snapshot = await r.quota.admission(p, input);
+    checkImageSpec(
+      {
+        ...input,
+        ...(provider.selectionId
+          ? { modelSelectionId: provider.selectionId }
+          : {}),
+      },
+      snapshot.budget.policy,
+      provider.models,
+    );
+    checkImageCapability(input, provider.capabilities);
+    checkAdmissionBudget(
+      group?.accepted
+        ? {
+            ...snapshot.budget,
+            recentSubmissions: snapshot.budget.recentSubmissions - 1,
+            queued: snapshot.budget.queued - 1,
+            ownQueued: snapshot.budget.ownQueued - 1,
+          }
+        : snapshot.budget,
+    );
+    const task = await r.tasks.insert(
+      p,
+      input,
+      snapshot,
+      provider.id,
+      tool,
+      textSources,
+      !external && "projectId" in input,
+      group?.id,
+    );
+    await r.quota.reserve(p, task.id, snapshot);
+    await r.assets.pin(p, task.id, input.referenceIds);
+    if (group) group.accepted = true;
+    return task;
   }
   async tasks(p: Principal, projectId?: string, offset = 0) {
     return this.store.read((r) => r.tasks.tasks(p, projectId, offset));

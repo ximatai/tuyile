@@ -1,5 +1,6 @@
 import {
   retainSlideImage,
+  mergePresentationRegions,
   type PresentationDocument,
   type PresentationDraft,
   type PresentationSlide,
@@ -37,6 +38,23 @@ export function composePresentationRevision(
           ? originals.get(impliedId)
           : undefined;
       if (original) used.add(original.id);
+      if (content.nativeRegions && original?.fullPageSourceId)
+        return {
+          ...original,
+          nativeRegions:
+            mergePresentationRegions(
+              original.nativeRegions,
+              content.nativeRegions,
+            ) ?? original.nativeRegions,
+          sourceIds: [
+            ...new Set([
+              ...original.sourceIds,
+              ...content.nativeRegions.flatMap((region) =>
+                region.kind === "chart" ? [region.chart.sourceId] : [],
+              ),
+            ]),
+          ],
+        };
       const slide = {
         ...content,
         id: original?.id ?? newId(index),

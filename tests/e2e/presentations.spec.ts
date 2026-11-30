@@ -379,3 +379,100 @@ test("takes a rendered issue into the single-page candidate flow", async ({
     check.getByText("服务端预览未发现文字截断或明显缩小"),
   ).toBeVisible();
 });
+
+test("generates visual drafts for a deck and adopts a native rebuild for just one page", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loginAdmin(page);
+  await ensureTestPlanner(page, "image-first-planner");
+  const origin = new URL(page.url()).origin;
+  const admin = await (await page.request.get("/api/auth/me")).json();
+  const username = `visual-${crypto.randomUUID().slice(0, 8)}`;
+  const invitation = await page.request.post("/api/admin/users", {
+    headers: { Origin: origin, "X-CSRF-Token": admin.csrfToken },
+    data: { username },
+  });
+  expect(invitation.ok()).toBe(true);
+  const { temporaryPassword } = await invitation.json();
+  const login = (password: string) =>
+    page.request.post("/api/auth/login", {
+      headers: { Origin: origin },
+      data: { username, password },
+    });
+  const enrolled = await login(temporaryPassword);
+  expect(enrolled.ok()).toBe(true);
+  const { csrfToken } = await enrolled.json();
+  const password = `Visual-${crypto.randomUUID()}`;
+  const changed = await page.request.post("/api/auth/password", {
+    headers: { Origin: origin, "X-CSRF-Token": csrfToken },
+    data: { currentPassword: temporaryPassword, password },
+  });
+  expect(changed.ok()).toBe(true);
+  expect((await login(password)).ok()).toBe(true);
+  await page.goto("/presentations");
+  await page.getByRole("textbox", { name: "文稿名称" }).fill("视觉稿交付");
+  await page.getByRole("button", { name: "新建演示文稿" }).click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("两页合成文稿");
+  await page.getByRole("button", { name: "请 Agent 编排整稿" }).click();
+  await page.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+
+  await page.getByRole("button", { name: "生成整稿视觉页" }).click();
+  const visual = page.getByRole("dialog", { name: "生成 2 页视觉稿" });
+  const direction = "含中文的整页视觉要求。".repeat(150);
+  await visual.getByRole("textbox", { name: "画面需求" }).fill(direction);
+  const admission = page.waitForRequest((request) =>
+    request.url().endsWith("/visuals/batch"),
+  );
+  await visual.getByRole("button", { name: "确认生成 2 页视觉稿" }).click();
+  expect((await admission).postDataJSON()).toMatchObject({
+    prompt: direction,
+    pages: expect.any(Array),
+  });
+  expect((await admission).postDataJSON().pages).toHaveLength(2);
+  const results = page.getByRole("button", { name: "采用为整页视觉稿" });
+  await expect(results).toHaveCount(2);
+  await results.first().click();
+  await results.first().click();
+  const cards = page.locator(".presentation-page-node");
+  await expect(cards.locator("img")).toHaveCount(2);
+  await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
+  const ready = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载 PPTX" }).click();
+  const saved = await ready;
+  const path = test.info().outputPath("image-first.pptx");
+  await saved.saveAs(path);
+  const contents = unzipSync(await readFile(path));
+  for (const i of [1, 2])
+    expect(strFromU8(contents[`ppt/slides/slide${i}.xml`])).toContain(
+      "<p:pic>",
+    );
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+
+  const target = cards.filter({ hasText: "主要内容" });
+  await target.click();
+  await page.getByRole("button", { name: "核对本页视觉稿" }).click();
+  await page.getByRole("button", { name: "请 Agent 核对本页" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "核对视觉稿中的文字" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await expect(page.getByText("合成页面仅用于验证核对流程。")).toBeVisible();
+  await expect(page.getByRole("button", { name: "采用方案" })).toHaveCount(0);
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page
+    .getByRole("button", { name: "转为可编辑页面", exact: true })
+    .click();
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  const candidate = page
+    .locator(".presentation-job")
+    .filter({ hasText: "参考整页视觉稿" });
+  await candidate.getByRole("button", { name: "查看方案" }).click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await expect(cards.locator("img")).toHaveCount(1);
+  await expect(target.locator("img")).toHaveCount(0);
+});

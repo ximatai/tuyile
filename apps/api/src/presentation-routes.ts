@@ -105,6 +105,27 @@ export function presentationRoutes(
       202,
     );
   });
+  app.post("/api/presentations/:id/visuals/batch", async (c) => {
+    const { pages, ...input } = presentationImageInput
+      .omit({ presentationId: true, requestKey: true, slideId: true })
+      .extend({
+        pages: z
+          .array(z.object({ slideId: id, requestKey: id }))
+          .min(1)
+          .max(30),
+      })
+      .parse(await c.req.json());
+    const presentationId = id.parse(c.req.param("id"));
+    return c.json(
+      {
+        tasks: await creation.submitPresentationVisuals(
+          c.get("session").user,
+          pages.map((page) => ({ ...input, ...page, presentationId })),
+        ),
+      },
+      202,
+    );
+  });
   app.post("/api/presentations/:id/visuals/:taskId/apply", async (c) => {
     const { revision, acceptNewer } = z
       .object({

@@ -3,6 +3,8 @@ import type pg from "pg";
 import { isDeepStrictEqual } from "node:util";
 import {
   hasProtectedPresentationVisual,
+  composeCreativePrompt,
+  type PresentationImageInput,
   presentationDocument,
   presentationPageRenderInput,
   type PresentationRenderReport,
@@ -29,6 +31,10 @@ import { PgExtensionsRepository } from "./creation/extensions.js";
 import type { AssetRow } from "./creation/rows.js";
 import { inspectPresentationPreview } from "./presentation-preview.js";
 import { exportPresentationPptx } from "./presentation-pptx.js";
+import {
+  fullPageVisualPrompt,
+  fullPageVisualState,
+} from "./presentation-visual-prompt.js";
 import { PgTransactions } from "./transactions.js";
 
 type PresentationRow = {
@@ -70,6 +76,7 @@ const jobDto = (row: JobRow): PresentationJob => ({
   draft: row.presentation_draft,
   appliedRevision: row.presentation_applied_revision,
   preserveVisual: row.input.preserveVisual,
+  rebuildVisual: row.input.rebuildVisual,
   scope: row.input.scope,
 });
 
@@ -293,6 +300,13 @@ class PresentationRepository extends PgCreationContext {
         ]
       : [];
     if (input.reviewSlide && !target) throw new AppError("NOT_FOUND", 404);
+    if (
+      input.rebuildVisual &&
+      (!target?.fullPageSourceId ||
+        !input.reviewSlide ||
+        input.preserveVisual !== false)
+    )
+      throw new AppError("INVALID_INPUT", 400);
     const review =
       input.reviewSlide && target
         ? presentationPageRenderInput(
@@ -337,6 +351,15 @@ class PresentationRepository extends PgCreationContext {
                 "现有图片和版式由页面系统保留。可专注文案，其他素材最多使用15个来源。如使用 visual 焦点，imageSourceId 必须等于保留图片的 ID。",
             }),
           style: current.document.style,
+          ...(input.rebuildVisual && {
+            rebuildVisual: input.rebuildVisual,
+            rebuildGoal:
+              input.rebuildVisual === "check"
+                ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
+                : input.rebuildVisual === "page"
+                  ? "把当前整页视觉稿重建为原生文字、图片或图表对象。以 target 的结构化内容和已授权原始素材为准，参考渲染图的层级、颜色和构图。只返回该页，保留必需事实与口径。原图不作为新页的前景图片。"
+                  : "对当前整页视觉稿，仅转换用户指定区域。只返回该页，沿用 target 的标题、正文、layout、chart 与引用（加入区域图表的原表 UUID）、不用改变整页构图。nativeRegions 是局部对象数组（1到4个），仅列出本次处理的区域。若需替换现有区域，完整覆盖该区域；系统保留未相交的已有区域。坐标 box:{x,y,w,h} 用整页百分比，原点左上；区域覆盖完整旧对象，互不重叠；background 从区域周围选相近的六位 RGB 颜色，不写 #。文本用 {kind:'text',box,background,text,color,fontSize}，color 六位 RGB，fontSize 10–60；原生图表用 {kind:'chart',box,background,chart}，宽高至少为整页 15%，chart 必须从已授权原表选列。保留来源事实和单位。仅在平整背景的区域使用此功能。",
+          }),
           ...(review && {
             renderImageId: "current-page-render",
             reviewGoal:
@@ -421,7 +444,11 @@ class PresentationRepository extends PgCreationContext {
     ).rows[0];
     if (!job) throw new AppError("NOT_FOUND", 404);
     if (job.presentation_applied_revision !== null) return current;
-    if (job.state !== "succeeded" || !job.presentation_draft)
+    if (
+      job.state !== "succeeded" ||
+      !job.presentation_draft ||
+      job.input.rebuildVisual === "check"
+    )
       throw new AppError("PRESENTATION_DRAFT_UNAVAILABLE", 409);
     if (job.input.revision !== current.revision)
       throw new AppError("PRESENTATION_CONFLICT", 409);
@@ -506,8 +533,14 @@ class PresentationRepository extends PgCreationContext {
       presentation_revision: number;
       state: string;
       asset_id: string | null;
+      width: number | null;
+      height: number | null;
+      input: PresentationImageInput & {
+        finalPrompt?: string;
+        pageVisualSnapshot?: unknown;
+      };
     }>(
-      `SELECT t.state,t.presentation_applied_revision,t.presentation_slide_id,t.presentation_revision,a.id AS asset_id
+      `SELECT t.input,t.state,t.presentation_applied_revision,t.presentation_slide_id,t.presentation_revision,a.id AS asset_id,a.width,a.height
        FROM image_tasks t
        LEFT JOIN image_outputs o ON o.workspace_id=t.workspace_id AND o.task_id=t.id AND o.ordinal=0
        LEFT JOIN image_assets a ON a.workspace_id=t.workspace_id AND a.id=o.asset_id AND a.state='ready'
@@ -519,8 +552,6 @@ class PresentationRepository extends PgCreationContext {
     if (task.presentation_applied_revision !== null) return current;
     if (current.revision !== revision)
       throw new AppError("PRESENTATION_CONFLICT", 409);
-    if (task.presentation_revision !== revision && !acceptNewer)
-      throw new AppError("PRESENTATION_VISUAL_STALE", 409);
     if (task.state !== "succeeded" || !task.asset_id)
       throw new AppError("PRESENTATION_VISUAL_UNAVAILABLE", 409);
     const slide = current.document.slides.find(
@@ -528,15 +559,44 @@ class PresentationRepository extends PgCreationContext {
     );
     if (!slide) throw new AppError("NOT_FOUND", 404);
     if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
-    if (slide.chart) throw new AppError("PRESENTATION_CHART_VISUAL", 409);
-    if (hasProtectedPresentationVisual(slide))
+    const fullPage = task.input.visualKind === "full-page";
+    if (
+      fullPage &&
+      (!task.width ||
+        !task.height ||
+        Math.abs((task.width * 9) / (task.height * 16) - 1) > 0.005)
+    )
+      throw new AppError("PRESENTATION_PAGE_OUTPUT_ASPECT", 409);
+    if (task.presentation_revision !== revision) {
+      if (fullPage) {
+        const livePrompt = fullPageVisualPrompt(
+          current.document,
+          slide,
+          task.input.referenceIds,
+          composeCreativePrompt({ ...task.input, textSources: [] }),
+        );
+        const visualSnapshot = fullPageVisualState(current.document, slide);
+        if (
+          livePrompt !== task.input.finalPrompt ||
+          !isDeepStrictEqual(visualSnapshot, task.input.pageVisualSnapshot)
+        )
+          throw new AppError("PRESENTATION_PAGE_STALE", 409);
+      } else if (!acceptNewer) {
+        throw new AppError("PRESENTATION_VISUAL_STALE", 409);
+      }
+    }
+    if (!fullPage && slide.chart)
+      throw new AppError("PRESENTATION_CHART_VISUAL", 409);
+    if (!fullPage && hasProtectedPresentationVisual(slide))
       throw new AppError("PRESENTATION_EXPRESSION_VISUAL", 409);
     const oldImage = slide.imageSourceId;
     const existing = current.document.materials.find(
       (item) =>
         item.kind === "image" &&
         item.assetId === task.asset_id &&
-        (!item.role || item.role === "content"),
+        (fullPage
+          ? item.role === "page-draft"
+          : !item.role || item.role === "content"),
     );
     const materialId = existing?.id ?? randomUUID();
     const next = presentationDocument.safeParse({
@@ -548,8 +608,8 @@ class PresentationRepository extends PgCreationContext {
             {
               id: materialId,
               kind: "image",
-              role: "content",
-              label: `${slide.title} · 配图`,
+              role: fullPage ? "page-draft" : "content",
+              label: `${slide.title.slice(0, 100)} · ${fullPage ? "整页视觉稿" : "配图"}`,
               assetId: task.asset_id,
               x: slide.x,
               y: Math.min(100000, slide.y + 224),
@@ -557,23 +617,31 @@ class PresentationRepository extends PgCreationContext {
           ],
       slides: current.document.slides.map((item) =>
         item.id === slide.id
-          ? {
-              ...item,
-              layout: item.layout === "cover" ? "cover" : "image-right",
-              sourceIds: [
-                ...new Set([
-                  ...item.sourceIds.filter(
-                    (source) =>
-                      source !== oldImage ||
-                      item.expression?.evidence.some(
-                        (item) => item.sourceId === source,
-                      ),
-                  ),
-                  materialId,
-                ]),
-              ],
-              imageSourceId: materialId,
-            }
+          ? fullPage
+            ? {
+                ...item,
+                fullPageSourceId: materialId,
+                nativeRegions: undefined,
+              }
+            : {
+                ...item,
+                fullPageSourceId: undefined,
+                nativeRegions: undefined,
+                layout: item.layout === "cover" ? "cover" : "image-right",
+                sourceIds: [
+                  ...new Set([
+                    ...item.sourceIds.filter(
+                      (source) =>
+                        source !== oldImage ||
+                        item.expression?.evidence.some(
+                          (item) => item.sourceId === source,
+                        ),
+                    ),
+                    materialId,
+                  ]),
+                ],
+                imageSourceId: materialId,
+              }
           : item,
       ),
     });

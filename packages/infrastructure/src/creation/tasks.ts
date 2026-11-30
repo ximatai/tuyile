@@ -16,6 +16,10 @@ import {
   requireProjectAssets,
 } from "../external-agent.js";
 import { recordExternalAgentActivity } from "../external-agent-activity.js";
+import {
+  fullPageVisualPrompt,
+  fullPageVisualState,
+} from "../presentation-visual-prompt.js";
 import { PgCreationContext } from "./context.js";
 export class PgTasksRepository extends PgCreationContext {
   async resolveTextSources(
@@ -89,12 +93,21 @@ export class PgTasksRepository extends PgCreationContext {
     if (!isProject) {
       if (target.revision !== input.revision)
         throw new AppError("PRESENTATION_CONFLICT", 409);
+      if (
+        input.visualKind === "full-page" &&
+        input.width * 9 !== input.height * 16
+      )
+        throw new AppError("PRESENTATION_PAGE_ASPECT", 400);
       const saved = presentationDocument.parse(target.document);
       const slide = saved.slides.find((item) => item.id === input.slideId);
       if (!slide) throw new AppError("NOT_FOUND", 404);
       if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
-      if (slide.chart) throw new AppError("PRESENTATION_CHART_VISUAL", 409);
-      if (hasProtectedPresentationVisual(slide))
+      if (input.visualKind !== "full-page" && slide.chart)
+        throw new AppError("PRESENTATION_CHART_VISUAL", 409);
+      if (
+        input.visualKind !== "full-page" &&
+        hasProtectedPresentationVisual(slide)
+      )
         throw new AppError("PRESENTATION_EXPRESSION_VISUAL", 409);
       const assets = new Set(
         saved.materials.flatMap((material) =>
@@ -121,10 +134,34 @@ export class PgTasksRepository extends PgCreationContext {
     tool: ToolBinding,
     textSources: import("@tuyile/contracts").TextSource[] = [],
     autoPlace = true,
+    submissionGroup?: string,
   ) {
     const c = this.c;
     const project = "projectId" in input ? input : undefined;
     const presentation = "presentationId" in input ? input : undefined;
+    let finalPrompt = composeCreativePrompt({ ...input, textSources });
+    let pageVisualSnapshot;
+    if (presentation?.visualKind === "full-page") {
+      const row = (
+        await c.query(
+          "SELECT document FROM presentations WHERE id=$1 AND workspace_id=$2",
+          [presentation.presentationId, p.workspaceId],
+        )
+      ).rows[0];
+      const document = presentationDocument.parse(row.document);
+      const page = document.slides.find(
+        (item) => item.id === presentation.slideId,
+      )!;
+      pageVisualSnapshot = fullPageVisualState(document, page);
+      finalPrompt = fullPageVisualPrompt(
+        document,
+        page,
+        presentation.referenceIds,
+        finalPrompt,
+      );
+      if (finalPrompt.length > 12000)
+        throw new AppError("PROMPT_TOO_LONG", 400);
+    }
     const task = (
       await c.query<TaskRow>(
         "INSERT INTO image_tasks(workspace_id,project_id,user_id,execution_version,request_key,input_hash,input,policy,provider_id,day,held,storage_remaining,deadline,tool_id,tool_version,auto_place,presentation_id,presentation_slide_id,presentation_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING *",
@@ -138,7 +175,9 @@ export class PgTasksRepository extends PgCreationContext {
           JSON.stringify({
             ...input,
             textSources,
-            finalPrompt: composeCreativePrompt({ ...input, textSources }),
+            finalPrompt,
+            pageVisualSnapshot,
+            submissionGroup,
           }),
           JSON.stringify(snapshot.budget.policy),
           providerId,

@@ -30,6 +30,11 @@ const messages: Record<string, string> = {
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
   PRESENTATION_SLIDE_LOCKED:
     "所选页面已锁定，解锁后才能让 Agent 修改或采用配图。",
+  PRESENTATION_PAGE_STALE:
+    "标题、正文、数据或参考已更改。请为当前页面重新生成视觉稿。",
+  PRESENTATION_PAGE_OUTPUT_ASPECT:
+    "模型返回的结果与 16:9 比例不符，请重试或更换图片模型。",
+  PRESENTATION_PAGE_ASPECT: "整页视觉稿需要 16:9 的输出尺寸。",
   PRESENTATION_RENDER_BUSY: "当前渲染检查较多，请稍后重试。",
   PRESENTATION_EXPRESSION_VISUAL:
     "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。",

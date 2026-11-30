@@ -28,7 +28,7 @@ export const presentationImageRoles = [
   "header",
   "footer",
 ] as const;
-const imageRole = z.enum(presentationImageRoles);
+const imageRole = z.enum([...presentationImageRoles, "page-draft"]);
 const style = z.enum(presentationStyles);
 const materialBase = z.object({
   id: z.uuid(),
@@ -72,6 +72,33 @@ export const presentationMaterial = z.discriminatedUnion("kind", [
   }),
 ]);
 
+const regionCoordinate = z.number().min(0).max(100);
+const regionBox = z
+  .object({
+    x: regionCoordinate,
+    y: regionCoordinate,
+    w: z.number().min(4).max(100),
+    h: z.number().min(4).max(100),
+  })
+  .refine(({ x, y, w, h }) => x + w <= 100 && y + h <= 100);
+const regionColor = z.string().regex(/^[0-9A-Fa-f]{6}$/);
+const regionBase = { box: regionBox, background: regionColor };
+export const presentationNativeRegion = z.discriminatedUnion("kind", [
+  z.object({
+    ...regionBase,
+    kind: z.literal("text"),
+    text: plainText(240),
+    color: regionColor,
+    fontSize: z.number().int().min(10).max(60),
+  }),
+  z.object({
+    ...regionBase,
+    kind: z.literal("chart"),
+    chart: presentationChart,
+  }),
+]);
+export type PresentationNativeRegion = z.infer<typeof presentationNativeRegion>;
+
 const slideContent = z.object({
   title: plainText(100),
   layout: z.enum(presentationLayouts),
@@ -82,12 +109,14 @@ const slideContent = z.object({
   visualPrompt: plainText(1200).optional(),
   expression: slideExpression.optional(),
   chart: presentationChart.optional(),
+  nativeRegions: z.array(presentationNativeRegion).min(1).max(4).optional(),
 });
 
 export const presentationSlide = slideContent.extend({
   id: z.uuid(),
   x: materialBase.shape.x,
   y: materialBase.shape.y,
+  fullPageSourceId: z.uuid().optional(),
   locked: z.boolean().optional(),
 });
 
@@ -98,6 +127,7 @@ export const presentationDraft = z.object({
     .max(30),
   style: style.optional(),
   narrative: plainText(360).optional(),
+  visualFindings: z.array(plainText(240)).max(12).optional(),
 });
 
 export const presentationDocument = z
@@ -142,6 +172,28 @@ export const presentationDocument = z
       }
     }
     for (const [index, slide] of slides.entries()) {
+      const fullPage = slide.fullPageSourceId
+        ? sources.get(slide.fullPageSourceId)
+        : undefined;
+      if (
+        slide.fullPageSourceId &&
+        (fullPage?.kind !== "image" || fullPage.role !== "page-draft")
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "fullPageSourceId"],
+          message: "Invalid full-page visual reference",
+        });
+      }
+      if (
+        slide.nativeRegions &&
+        (!fullPage || !validNativeRegions(slide, sources))
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "nativeRegions"],
+          message: "Invalid editable region on full-page visual",
+        });
       if (!matchesSlideExpression(slide, sources))
         ctx.addIssue({
           code: "custom",
@@ -200,6 +252,7 @@ export const presentationAgentInput = z.object({
   conversationModelId: z.uuid().optional(),
   vision: z.boolean().optional(),
   reviewSlide: z.boolean().optional(),
+  rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
   preserveVisual: z.boolean().optional(),
 });
 export type PresentationAgentInput = z.infer<typeof presentationAgentInput>;
@@ -225,11 +278,19 @@ export interface PresentationJob {
   draft: PresentationDraft | null;
   appliedRevision: number | null;
   preserveVisual?: boolean;
+  rebuildVisual?: PresentationAgentInput["rebuildVisual"];
   scope?: string[];
 }
 
 export const presentationPlanningContext = z.object({
-  target: z.object({ id: z.uuid() }).optional(),
+  target: z
+    .object({
+      id: z.uuid(),
+      sourceIds: z.array(z.uuid()).optional(),
+      nativeRegions: z.array(presentationNativeRegion).optional(),
+    })
+    .optional(),
+  rebuildVisual: z.enum(["page", "regions", "check"]).optional(),
   retainedImageId: z.uuid().optional(),
   retainedImages: z
     .array(z.object({ slideId: z.uuid(), imageId: z.uuid() }))
@@ -261,6 +322,10 @@ export function presentationDraftProblems(
   context: z.infer<typeof presentationPlanningContext>,
 ) {
   const problems: string[] = [];
+  if (context.rebuildVisual === "check" && !draft.visualFindings)
+    problems.push(
+      "visualFindings · 返回数组，列出画面和依据之间的问题；没有发现时返回空数组。",
+    );
   if (context.target && draft.slides.length !== 1)
     problems.push("slides · 单页修订应恰好返回一页。");
   const sources = new Map(context.materials.map((item) => [item.id, item]));
@@ -307,6 +372,35 @@ export function presentationDraftProblems(
       problems.push(
         `${location} · 此页保留原图。保留后最多 16 个来源，不能改为图表，visual 焦点须使用保留原图。`,
       );
+    if (
+      context.rebuildVisual === "regions"
+        ? !slide.nativeRegions || !validNativeRegions(slide, sources)
+        : !!slide.nativeRegions
+    )
+      problems.push(
+        `${location}.nativeRegions · 仅局部可编辑化使用。区域应可容纳独立原生文本或已引用的原表图表且不可重叠。`,
+      );
+    if (context.rebuildVisual === "regions" && slide.nativeRegions) {
+      const merged = mergePresentationRegions(
+        context.target?.nativeRegions,
+        slide.nativeRegions,
+      );
+      if (!merged)
+        problems.push(
+          `${location}.nativeRegions · 新区域须完整覆盖被替换的旧对象，合并后最多 4 个区域。`,
+        );
+      const sourceIds = new Set([
+        ...(context.target?.sourceIds ?? []),
+        ...slide.nativeRegions.flatMap((region) =>
+          region.kind === "chart" ? [region.chart.sourceId] : [],
+        ),
+      ]);
+      if (sourceIds.size > 16)
+        problems.push(
+          `${location}.sourceIds · 合并后最多 16 个来源。使用该页已有原表或减少新增区域。`,
+        );
+    }
+
     if (!validSlideChart(slide, sources))
       problems.push(
         `${location}.chart · 图表须选用授权表格中的有效数值列并列入 sourceIds。`,
@@ -378,6 +472,15 @@ export function presentationPageRenderInput(
     page,
     style: document.style,
     materials: document.materials.filter((item) => {
+      if (slide.fullPageSourceId)
+        return (
+          item.id === slide.fullPageSourceId ||
+          (item.kind === "data" &&
+            slide.nativeRegions?.some(
+              (region) =>
+                region.kind === "chart" && region.chart.sourceId === item.id,
+            ))
+        );
       if (item.kind === "text") return item.id === followUp;
       if (item.kind === "data")
         return data.has(item.id) || slide.chart?.sourceId === item.id;
@@ -424,6 +527,64 @@ export function retainSlideImage<T extends PresentationDraft["slides"][number]>(
       ]),
     ],
   };
+}
+
+type RegionBox = PresentationNativeRegion["box"];
+
+function regionsOverlap(a: RegionBox, b: RegionBox) {
+  return (
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+  );
+}
+
+export function mergePresentationRegions(
+  prior: PresentationNativeRegion[] | undefined,
+  proposed: PresentationNativeRegion[],
+) {
+  const kept: PresentationNativeRegion[] = [];
+  for (const old of prior ?? []) {
+    const replacement = proposed.find((item) =>
+      regionsOverlap(item.box, old.box),
+    );
+    if (!replacement) {
+      kept.push(old);
+      continue;
+    }
+    const a = replacement.box,
+      b = old.box;
+    if (
+      a.x > b.x ||
+      a.y > b.y ||
+      a.x + a.w < b.x + b.w ||
+      a.y + a.h < b.y + b.h
+    )
+      return undefined;
+  }
+  return kept.length + proposed.length <= 4
+    ? [...kept, ...proposed]
+    : undefined;
+}
+
+function validNativeRegions(
+  slide: Pick<PresentationSlide, "nativeRegions" | "sourceIds">,
+  sources: ReadonlyMap<string, { kind: string; rows?: string[][] }>,
+) {
+  return slide.nativeRegions?.every((region, index, all) => {
+    if (
+      all.slice(0, index).some((item) => regionsOverlap(item.box, region.box))
+    )
+      return false;
+    if (region.kind === "text") return true;
+    if (region.box.w < 15 || region.box.h < 15) return false;
+    return validSlideChart(
+      {
+        layout: "chart-right",
+        chart: region.chart,
+        sourceIds: slide.sourceIds,
+      },
+      sources,
+    );
+  });
 }
 
 type ChartSlide = Pick<PresentationSlide, "chart" | "layout" | "sourceIds">;

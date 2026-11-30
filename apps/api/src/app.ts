@@ -114,7 +114,11 @@ export function createApp(
                       c.req.path === "/api/admin/prompts" ||
                       c.req.path === "/api/admin/demo-template"
                     ? 65536
-                    : 16384,
+                    : /^\/api\/presentations\/[^/]+\/visuals\/batch$/.test(
+                          c.req.path,
+                        )
+                      ? 64 * 1024
+                      : 16384,
       onError: (c) =>
         c.json(
           { error: { code: "BODY_TOO_LARGE", requestId: c.get("requestId") } },

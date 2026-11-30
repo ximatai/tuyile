@@ -26,6 +26,8 @@ export function PresentationVisualDialog({
   materials,
   slide,
   busy,
+  fullPage = false,
+  pageCount = 1,
   onCancel,
   onSubmit,
 }: {
@@ -33,6 +35,8 @@ export function PresentationVisualDialog({
   materials: PresentationDocument["materials"];
   slide: PresentationSlide;
   busy: boolean;
+  fullPage?: boolean;
+  pageCount?: number;
   onCancel: () => void;
   onSubmit: (input: VisualInput) => void;
 }) {
@@ -42,7 +46,9 @@ export function PresentationVisualDialog({
       client(csrfToken)<ImageUsage>("/images/usage", undefined, signal),
   });
   const [overrides, setSettings] = useState<ImageSettings>();
-  const [prompt, setPrompt] = useState(slide.visualPrompt ?? "");
+  const [prompt, setPrompt] = useState(
+    fullPage ? "" : (slide.visualPrompt ?? ""),
+  );
   const [referenceIds, setReferenceIds] = useState<string[]>([]);
   const defaults = usage.data
     ? initialSettings(usage.data)
@@ -54,7 +60,10 @@ export function PresentationVisualDialog({
         format: "png" as const,
         count: 1,
       };
-  const settings = overrides ?? defaults;
+  const settings =
+    overrides ??
+    (fullPage ? { ...defaults, width: 1536, height: 864, count: 1 } : defaults);
+  const landscape = settings.width * 9 === settings.height * 16;
   const displayIssues = usage.data
     ? settingsDisplayIssues(
         usage.data,
@@ -64,7 +73,13 @@ export function PresentationVisualDialog({
     : [];
   const imageChoices = materials
     .filter((item) => item.kind === "image")
-    .filter((item) => item.role !== "header" && item.role !== "footer");
+    .filter(
+      (item) =>
+        fullPage ||
+        (item.role !== "header" &&
+          item.role !== "footer" &&
+          item.role !== "page-draft"),
+    );
   const usable =
     usage.data &&
     settings.modelKey &&
@@ -72,7 +87,13 @@ export function PresentationVisualDialog({
     !displayIssues.length;
   return (
     <Modal
-      title={`为「${slide.title}」生成配图`}
+      title={
+        fullPage
+          ? pageCount === 1
+            ? `为「${slide.title}」生成整页视觉稿`
+            : `生成 ${pageCount} 页视觉稿`
+          : `为「${slide.title}」生成配图`
+      }
       open
       width={650}
       onCancel={onCancel}
@@ -81,7 +102,7 @@ export function PresentationVisualDialog({
           type="button"
           className="primary"
           loading={busy}
-          disabled={!usable || !prompt.trim()}
+          disabled={!usable || (fullPage ? !landscape : !prompt.trim())}
           onClick={() => {
             if (!usable || settings.format === "svg") return;
             const option = usage.data.modelOptions?.find(
@@ -91,7 +112,10 @@ export function PresentationVisualDialog({
             onSubmit({
               ...parameters,
               slideId: slide.id,
-              prompt: `用于横版演示文稿的独立配图，演示标题和正文由页面系统排版。\n${prompt.trim()}`,
+              ...(fullPage && { visualKind: "full-page" as const }),
+              prompt: fullPage
+                ? prompt.trim() || "按此页内容制作适于投影的完整幻灯片。"
+                : `用于横版演示文稿的独立配图，演示标题和正文由页面系统排版。\n${prompt.trim()}`,
               referenceIds,
               model: option?.modelId ?? modelKey,
               ...(option && { modelSelectionId: option.id }),
@@ -100,10 +124,15 @@ export function PresentationVisualDialog({
             });
           }}
         >
-          确认生成 1 张配图
+          {fullPage ? `确认生成 ${pageCount} 页视觉稿` : "确认生成 1 张配图"}
         </Button>
       }
     >
+      {fullPage && (
+        <p>
+          模型会收到每页已保存的标题、正文、数据、证据及本次选中的参考图片。每页占用一次生图额度。
+        </p>
+      )}
       <label htmlFor="presentation-visual-prompt">画面需求</label>
       <Input.TextArea
         id="presentation-visual-prompt"
@@ -149,6 +178,9 @@ export function PresentationVisualDialog({
         disabled={busy}
         compact
       />
+      {fullPage && !landscape && (
+        <Alert type="info" title="整页视觉稿请选择 16:9 的输出尺寸。" />
+      )}
       {usage.error && <Alert type="error" title={usage.error.message} />}
       {settings.format === "svg" && (
         <Alert type="info" title="演示配图请选择 PNG、JPEG 或 WebP 格式。" />

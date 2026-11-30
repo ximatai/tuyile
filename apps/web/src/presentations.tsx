@@ -57,6 +57,7 @@ const roleLabels = {
   "page-reference": "内页参考",
   header: "内页页眉",
   footer: "内页页脚",
+  "page-draft": "整页视觉稿",
 };
 const styleLabels = { engineering: "工程蓝", warm: "暖棕", forest: "森林绿" };
 const errorText = (error: unknown) =>
@@ -167,6 +168,13 @@ function SlidePreview({
           width: `${(w / presentationSize.width) * 100}%`,
           height: `${(h / presentationSize.height) * 100}%`,
         };
+        if (element.kind === "fill")
+          return (
+            <div
+              key={index}
+              style={{ ...style, backgroundColor: "#" + element.color }}
+            />
+          );
         if (element.kind === "text")
           return (
             <div
@@ -299,11 +307,14 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         ? 900
         : false,
   });
-  const [visual, setVisual] = useState<PresentationSlide>();
+  const [visual, setVisual] = useState<{
+    pages: PresentationSlide[];
+    fullPage?: boolean;
+  }>();
   const [vision, setVision] = useState(false);
   const [reviewSlide, setReviewSlide] = useState(false);
   const [preserveVisual, setPreserveVisual] = useState(true);
-  const visualRetry = useRef<{ fingerprint: string; key: string }>(null);
+  const visualRetry = useRef(new Map<string, string>());
   const [draft, setDraft] = useState<{
     document: PresentationDocument;
     revision: number;
@@ -312,6 +323,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [copyToOpen, setCopyToOpen] = useState<string>();
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState<string>();
+  const [rebuildTarget, setRebuildTarget] = useState<{
+    slideId: string;
+    mode: "page" | "regions" | "check";
+    priorSources: string[] | null;
+  }>();
   const [range, setRange] = useState<string[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showPreflight, setShowPreflight] = useState(false);
@@ -439,8 +455,25 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const selectedSources =
     sources?.filter((id) =>
       document.materials.some((material) => material.id === id),
-    ) ?? document.materials.map((material) => material.id);
+    ) ??
+    document.materials
+      .filter((item) => item.kind !== "image" || item.role !== "page-draft")
+      .map((material) => material.id);
   const activeSlide = document.slides.find((slide) => slide.id === active);
+  const unrenderedPages = document.slides.filter(
+    (slide) =>
+      !slide.locked &&
+      !slide.fullPageSourceId &&
+      !visuals.data?.tasks.some(
+        (task) =>
+          task.presentation?.slideId === slide.id &&
+          task.presentation.visualKind === "full-page" &&
+          (["queued", "running"].includes(task.state) ||
+            (task.state === "succeeded" &&
+              task.presentation.appliedRevision === null &&
+              task.outputs.some((output) => !output.deleted))),
+      ),
+  );
   const nodes: Node[] = [
     ...document.materials.map((material) => ({
       id: material.id,
@@ -532,6 +565,30 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       ],
     });
   };
+  const prepareRebuild = (
+    slide: PresentationSlide,
+    mode: "page" | "regions" | "check",
+  ) => {
+    const priorSources =
+      rebuildTarget?.priorSources ??
+      (renderRepair ? renderRepair.priorSources : sources);
+    setRenderRepair(undefined);
+    setRange([]);
+    setTarget(slide.id);
+    setRebuildTarget({ slideId: slide.id, mode, priorSources });
+    setReviewSlide(true);
+    setPreserveVisual(false);
+    setVision(false);
+    setSources(slide.sourceIds);
+    setInstruction(
+      mode === "check"
+        ? "核对视觉稿中的文字、数字、单位、图表和引用素材。"
+        : mode === "page"
+          ? "参考整页视觉稿，把本页重建为可编辑页面，保留事实、数据及使用的原始素材。"
+          : "",
+    );
+    window.document.getElementById("presentation-instruction")?.focus();
+  };
   const warnings = presentationPreflight(document);
   const currentReport =
     !draft && renderReport?.revision === load.data.revision
@@ -619,6 +676,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           onClick={() => setShowPreflight(true)}
         >
           交付检查
+        </Button>
+        <Button
+          disabled={busy || !unrenderedPages.length}
+          onClick={() => setVisual({ pages: unrenderedPages, fullPage: true })}
+        >
+          生成整稿视觉页
         </Button>
 
         <Select
@@ -851,8 +914,17 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     <Select
                       size="small"
                       aria-label={`${item.label}用途`}
-                      value={item.role ?? "content"}
-                      disabled={busy}
+                      value={
+                        item.role === "page-draft"
+                          ? undefined
+                          : (item.role ?? "content")
+                      }
+                      placeholder={
+                        item.role === "page-draft"
+                          ? roleLabels["page-draft"]
+                          : undefined
+                      }
+                      disabled={busy || item.role === "page-draft"}
                       options={presentationImageRoles.map((value) => ({
                         value,
                         label: roleLabels[value],
@@ -889,8 +961,10 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     type="button"
                     disabled={
                       busy ||
-                      document.slides.some((slide) =>
-                        slide.sourceIds.includes(item.id),
+                      document.slides.some(
+                        (slide) =>
+                          slide.sourceIds.includes(item.id) ||
+                          slide.fullPageSourceId === item.id,
                       )
                     }
                     onClick={() =>
@@ -952,7 +1026,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               }}
             />
           )}
-          {(target || range.length > 0) && (
+          {!rebuildTarget && (target || range.length > 0) && (
             <Checkbox
               checked={preserveVisual}
               disabled={busy}
@@ -969,6 +1043,32 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             >
               让 Agent 检查本页渲染图
             </Checkbox>
+          )}
+          {rebuildTarget && (
+            <Alert
+              type="info"
+              title={
+                rebuildTarget.mode === "check"
+                  ? "核对整页视觉稿，返回发现的问题。"
+                  : rebuildTarget.mode === "regions"
+                    ? "填写要转为可编辑的文字或图表。原视觉稿作为底图，局部覆盖效果可在候选中核对。"
+                    : "将当前视觉稿作为重建参考。"
+              }
+              action={
+                <Button
+                  disabled={busy}
+                  onClick={() => {
+                    setSources(rebuildTarget.priorSources);
+                    setRebuildTarget(undefined);
+                    setReviewSlide(false);
+                    setInstruction("");
+                    setPreserveVisual(true);
+                  }}
+                >
+                  取消本次操作
+                </Button>
+              }
+            />
           )}
           {renderRepair && (
             <div className="presentation-actions">
@@ -990,7 +1090,13 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           )}
           <Button
             className="primary"
-            disabled={busy || !instruction.trim() || !!renderRepairProblem}
+            disabled={
+              busy ||
+              !instruction.trim() ||
+              !!renderRepairProblem ||
+              (!!rebuildTarget &&
+                (rebuildTarget.slideId !== target || !reviewSlide))
+            }
             onClick={() =>
               void run(async () => {
                 if (renderRepairProblem) return;
@@ -1004,6 +1110,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   ...(range.length > 1 && { slideIds: range }),
                   ...(vision && { vision: true }),
                   ...(target && reviewSlide && { reviewSlide: true }),
+                  ...(target &&
+                    target === rebuildTarget?.slideId &&
+                    reviewSlide && { rebuildVisual: rebuildTarget.mode }),
                   ...((target || range.length) &&
                     !preserveVisual && { preserveVisual: false }),
                 };
@@ -1019,6 +1128,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   lifetime.current!.signal,
                 );
                 retry.current = null;
+                if (rebuildTarget) {
+                  setSources(rebuildTarget.priorSources);
+                  setRebuildTarget(undefined);
+                  setReviewSlide(false);
+                  setPreserveVisual(true);
+                }
                 if (renderRepair) {
                   setSources(renderRepair.priorSources);
                   setReviewSlide(false);
@@ -1029,11 +1144,13 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
               })
             }
           >
-            {range.length > 1
-              ? "请 Agent 修改选中页面"
-              : target || range.length
-                ? "请 Agent 修改本页"
-                : "请 Agent 编排整稿"}
+            {rebuildTarget?.mode === "check"
+              ? "请 Agent 核对本页"
+              : range.length > 1
+                ? "请 Agent 修改选中页面"
+                : target || range.length
+                  ? "请 Agent 修改本页"
+                  : "请 Agent 编排整稿"}
           </Button>
           {jobs.error && <Alert type="error" title={errorText(jobs.error)} />}
           {jobs.data?.jobs.map((job) => (
@@ -1045,7 +1162,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     queued: "排队中",
                     running: "编排中",
                     succeeded:
-                      job.appliedRevision === null ? "待审阅" : "已采用",
+                      job.rebuildVisual === "check"
+                        ? "已核对"
+                        : job.appliedRevision === null
+                          ? "待审阅"
+                          : "已采用",
                     failed: "未完成",
                     cancelled: "已取消",
                   }[job.state]
@@ -1162,6 +1283,19 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                   sourceIds: slide.sourceIds.filter(
                                     (sourceId) => sourceId !== id,
                                   ),
+                                  ...(slide.nativeRegions && {
+                                    nativeRegions: slide.nativeRegions.some(
+                                      (region) =>
+                                        region.kind === "text" ||
+                                        region.chart.sourceId !== id,
+                                    )
+                                      ? slide.nativeRegions.filter(
+                                          (region) =>
+                                            region.kind === "text" ||
+                                            region.chart.sourceId !== id,
+                                        )
+                                      : undefined,
+                                  }),
                                   ...(slide.chart?.sourceId === id && {
                                     chart: undefined,
                                     layout: "text" as const,
@@ -1229,10 +1363,45 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       ? "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。"
                       : undefined
                   }
-                  onClick={() => setVisual(activeSlide)}
+                  onClick={() => setVisual({ pages: [activeSlide] })}
                 >
                   生成本页配图
                 </Button>
+
+                <Button
+                  disabled={busy || activeSlide.locked}
+                  onClick={() =>
+                    setVisual({ pages: [activeSlide], fullPage: true })
+                  }
+                >
+                  {activeSlide.fullPageSourceId
+                    ? "重做本页视觉稿"
+                    : "生成本页视觉稿"}
+                </Button>
+                {activeSlide.fullPageSourceId && (
+                  <Button
+                    disabled={busy || activeSlide.locked}
+                    onClick={() => prepareRebuild(activeSlide, "check")}
+                  >
+                    核对本页视觉稿
+                  </Button>
+                )}
+                {activeSlide.fullPageSourceId && (
+                  <Button
+                    disabled={busy || activeSlide.locked}
+                    onClick={() => prepareRebuild(activeSlide, "page")}
+                  >
+                    转为可编辑页面
+                  </Button>
+                )}
+                {activeSlide.fullPageSourceId && (
+                  <Button
+                    disabled={busy || activeSlide.locked}
+                    onClick={() => prepareRebuild(activeSlide, "regions")}
+                  >
+                    局部转为可编辑
+                  </Button>
+                )}
 
                 <Button
                   type="button"
@@ -1265,17 +1434,21 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
           )}
           {!!visuals.data?.tasks.length && (
             <section className="presentation-selected">
-              <h3>配图任务</h3>
+              <h3>视觉任务</h3>
               {visuals.data.tasks.map((task) => {
                 const page = document.slides.find(
                   (slide) => slide.id === task.presentation?.slideId,
                 );
+                const fullPage = task.presentation?.visualKind === "full-page";
                 const output = task.outputs.find((item) => !item.deleted);
                 const canCancel =
                   task.state === "queued" || task.state === "running";
                 return (
                   <article key={task.id} className="presentation-job">
-                    <strong>{page?.title ?? "已移除页面"}</strong>
+                    <strong>
+                      {page?.title ?? "已移除页面"}
+                      {fullPage ? " · 整页视觉稿" : ""}
+                    </strong>
                     <span>
                       {task.pendingReview
                         ? "结果待核验"
@@ -1295,8 +1468,25 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       <img
                         className="presentation-visual-result"
                         src={imageUrl(output.id)}
-                        alt="生成的配图"
+                        alt={fullPage ? "生成的整页视觉稿" : "生成的配图"}
                       />
+                    )}
+                    {fullPage && page && (
+                      <details>
+                        <summary>核对画布上的文案和数据</summary>
+                        <SlidePreview
+                          slide={{ ...page, fullPageSourceId: undefined }}
+                          page={document.slides.indexOf(page) + 1}
+                          materials={document.materials}
+                          style={document.style}
+                        />
+                        <strong>{page.title}</strong>
+                        <ul>
+                          {page.body.map((line, index) => (
+                            <li key={index}>{line}</li>
+                          ))}
+                        </ul>
+                      </details>
                     )}
                     {output &&
                       page &&
@@ -1312,6 +1502,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                 current.revision;
                               if (
                                 acceptNewer &&
+                                !fullPage &&
                                 !(await confirm(
                                   "这张配图为较早的文稿版本生成。采用会替换当前页面的配图，请确认已核对页面和结果。",
                                 ))
@@ -1330,10 +1521,12 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                             })
                           }
                         >
-                          {task.presentation?.revision === load.data.revision &&
-                          !draft
-                            ? "采用为本页配图"
-                            : "复核较早版本的配图"}
+                          {fullPage
+                            ? "采用为整页视觉稿"
+                            : task.presentation?.revision ===
+                                  load.data.revision && !draft
+                              ? "采用为本页配图"
+                              : "复核较早版本的配图"}
                         </Button>
                       )}
                     {canCancel && (
@@ -1406,7 +1599,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
             loading={busy}
             onClick={download}
           >
-            下载可编辑 PPTX
+            {document.slides.some((slide) => slide.fullPageSourceId)
+              ? "下载 PPTX"
+              : "下载可编辑 PPTX"}
           </Button>
         }
       >
@@ -1489,12 +1684,15 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                               setActive(slide.id);
                               setRange([]);
                               setTarget(slide.id);
+                              if (rebuildTarget) setRebuildTarget(undefined);
                               setRenderRepair({
                                 slideId: slide.id,
                                 revision: currentReport.revision,
-                                priorSources: renderRepair
-                                  ? renderRepair.priorSources
-                                  : sources,
+                                priorSources: rebuildTarget
+                                  ? rebuildTarget.priorSources
+                                  : renderRepair
+                                    ? renderRepair.priorSources
+                                    : sources,
                               });
                               setReviewSlide(true);
                               setVision(false);
@@ -1530,7 +1728,13 @@ ${details}`,
             )}
           </>
         )}
-        <p>可编辑文字、图片、基础图表和讲者备注随 PPTX 导出。</p>
+        {document.slides.some((slide) => slide.fullPageSourceId) && (
+          <Alert
+            type="info"
+            title="整页图像中的文字、数字和标注请与画布材料核对。"
+          />
+        )}
+        <p>视觉稿、原生对象和讲者备注随 PPTX 导出。</p>
       </Modal>
       <Modal
         title="版本历史"
@@ -1658,8 +1862,10 @@ ${details}`,
       </Modal>
       {visual && (
         <PresentationVisualDialog
-          key={visual.id}
-          slide={visual}
+          key={`${visual.pages[0].id}-${visual.fullPage ?? false}`}
+          slide={visual.pages[0]}
+          fullPage={visual.fullPage}
+          pageCount={visual.pages.length}
           materials={document.materials}
           csrfToken={csrfToken}
           busy={busy}
@@ -1674,16 +1880,34 @@ ${details}`,
           ) =>
             void run(async () => {
               const current = await save();
-              const content = { ...input, revision: current.revision };
-              const fingerprint = JSON.stringify(content);
-              if (visualRetry.current?.fingerprint !== fingerprint)
-                visualRetry.current = { fingerprint, key: crypto.randomUUID() };
+              const inputs = visual.pages.map((slide) => {
+                const content = {
+                  ...input,
+                  slideId: slide.id,
+                  revision: current.revision,
+                };
+                const fingerprint = JSON.stringify(content);
+                const requestKey =
+                  visualRetry.current.get(fingerprint) ?? crypto.randomUUID();
+                visualRetry.current.set(fingerprint, requestKey);
+                return { ...content, requestKey };
+              });
               await api(
-                `${endpoint}/visuals`,
-                { ...content, requestKey: visualRetry.current.key },
+                `${endpoint}/visuals${inputs.length > 1 ? "/batch" : ""}`,
+                inputs.length > 1
+                  ? {
+                      ...input,
+                      slideId: undefined,
+                      revision: current.revision,
+                      pages: inputs.map(({ slideId, requestKey }) => ({
+                        slideId,
+                        requestKey,
+                      })),
+                    }
+                  : inputs[0],
                 lifetime.current!.signal,
               );
-              visualRetry.current = null;
+              visualRetry.current.clear();
               setVisual(undefined);
               await visuals.refetch();
             })
@@ -1734,7 +1958,8 @@ ${details}`,
         open={!!candidate}
         onCancel={() => setCandidate(undefined)}
         footer={
-          candidate?.appliedRevision === null ? (
+          candidate?.appliedRevision === null &&
+          candidate.rebuildVisual !== "check" ? (
             <Button
               className="primary"
               disabled={
@@ -1790,7 +2015,25 @@ ${details}`,
             {proposed.narrative}
           </p>
         )}
-        {proposed && (
+        {candidate?.rebuildVisual === "check" &&
+          candidate.draft?.visualFindings && (
+            <section>
+              <h3>视觉稿核对结果</h3>
+              {candidate.draft.visualFindings.length ? (
+                <ul>
+                  {candidate.draft.visualFindings.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              ) : (
+                <Alert
+                  type="success"
+                  title="Agent 未发现与选定材料不一致的内容。"
+                />
+              )}
+            </section>
+          )}
+        {proposed && candidate?.rebuildVisual !== "check" && (
           <p>
             采用后的放映顺序：
             {proposed.slides
@@ -1798,71 +2041,72 @@ ${details}`,
               .join(" · ")}
           </p>
         )}
-        {visibleCandidate?.map(({ slide, index }) => (
-          <section key={slide.id} className="presentation-candidate">
-            {candidateScope && newById.has(slide.id) ? (
-              <div className="presentation-version-comparison">
-                <div>
-                  <strong>当前</strong>
-                  <SlidePreview
-                    slide={newById.get(slide.id)!}
-                    page={
-                      document.slides.findIndex(
-                        (item) => item.id === slide.id,
-                      ) + 1
-                    }
-                    materials={document.materials}
-                    style={document.style}
-                  />
+        {candidate?.rebuildVisual !== "check" &&
+          visibleCandidate?.map(({ slide, index }) => (
+            <section key={slide.id} className="presentation-candidate">
+              {candidateScope && newById.has(slide.id) ? (
+                <div className="presentation-version-comparison">
+                  <div>
+                    <strong>当前</strong>
+                    <SlidePreview
+                      slide={newById.get(slide.id)!}
+                      page={
+                        document.slides.findIndex(
+                          (item) => item.id === slide.id,
+                        ) + 1
+                      }
+                      materials={document.materials}
+                      style={document.style}
+                    />
+                  </div>
+                  <div>
+                    <strong>方案</strong>
+                    <SlidePreview
+                      slide={slide}
+                      page={index + 1}
+                      materials={document.materials}
+                      style={proposed?.style}
+                    />
+                  </div>
                 </div>
-                <div>
-                  <strong>方案</strong>
-                  <SlidePreview
-                    slide={slide}
-                    page={index + 1}
-                    materials={document.materials}
-                    style={proposed?.style}
-                  />
-                </div>
-              </div>
-            ) : (
-              <SlidePreview
-                slide={slide}
-                page={index + 1}
-                materials={document.materials}
-                style={proposed?.style}
-              />
-            )}
-            {!!slide.expression?.gaps?.length && (
-              <Alert
-                type="warning"
-                title="证据待补"
-                description={slide.expression.gaps.join("。")}
-              />
-            )}
-            {slide.expression && !!slideEvidence(slide.expression).length && (
+              ) : (
+                <SlidePreview
+                  slide={slide}
+                  page={index + 1}
+                  materials={document.materials}
+                  style={proposed?.style}
+                />
+              )}
+              {!!slide.expression?.gaps?.length && (
+                <Alert
+                  type="warning"
+                  title="证据待补"
+                  description={slide.expression.gaps.join("。")}
+                />
+              )}
+              {slide.expression && !!slideEvidence(slide.expression).length && (
+                <details>
+                  <summary>核对本页证据</summary>
+                  <ul>
+                    {describeSlideEvidence(
+                      slide.expression,
+                      document.materials,
+                    ).map((text, index) => (
+                      <li key={index}>{text}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <details>
-                <summary>核对本页证据</summary>
-                <ul>
-                  {describeSlideEvidence(
-                    slide.expression,
-                    document.materials,
-                  ).map((text, index) => (
-                    <li key={index}>{text}</li>
-                  ))}
-                </ul>
+                <summary>查看本页完整文字</summary>
+                <h3>{slide.title}</h3>
+                {slide.body.map((line, lineIndex) => (
+                  <p key={lineIndex}>{line}</p>
+                ))}
+                {slide.notes && <p>讲者备注　{slide.notes}</p>}
               </details>
-            )}
-            <details>
-              <summary>查看本页完整文字</summary>
-              <h3>{slide.title}</h3>
-              {slide.body.map((line, lineIndex) => (
-                <p key={lineIndex}>{line}</p>
-              ))}
-              {slide.notes && <p>讲者备注　{slide.notes}</p>}
-            </details>
-          </section>
-        ))}
+            </section>
+          ))}
       </Modal>
     </section>
   );

@@ -130,6 +130,27 @@ export class CreationService extends ImageOperations {
     if (!(await this.files.freeSpace())) throw new AppError("DISK_LOW", 507);
     return this.admit(p, input);
   }
+  async submitPresentationVisuals(
+    p: Principal,
+    input: PresentationImageInput[],
+  ) {
+    const first = input[0];
+    if (
+      !first ||
+      input.length > 30 ||
+      new Set(input.map((page) => page.slideId)).size !== input.length ||
+      new Set(input.map((page) => page.requestKey)).size !== input.length ||
+      input.some(
+        (page) =>
+          page.visualKind !== "full-page" ||
+          page.presentationId !== first.presentationId ||
+          page.revision !== first.revision,
+      )
+    )
+      throw new AppError("INVALID_INPUT", 400);
+    if (!(await this.files.freeSpace())) throw new AppError("DISK_LOW", 507);
+    return this.admitPresentationBatch(p, input);
+  }
   async submitExternal(
     access: ExternalAgentAccess,
     input: Omit<ImageInput, "projectId">,

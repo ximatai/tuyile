@@ -156,6 +156,8 @@ export class PgCreationContext {
               slideId: r.presentation_slide_id,
               revision: r.presentation_revision,
               appliedRevision: r.presentation_applied_revision,
+              ...("visualKind" in r.input &&
+                r.input.visualKind && { visualKind: r.input.visualKind }),
             },
           }
         : {}),

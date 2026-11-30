@@ -11,6 +11,7 @@ import type {
 export const presentationSize = { width: 13.333333, height: 7.5 };
 export type SlideBox = { x: number; y: number; w: number; h: number };
 export type SlideElement =
+  | { kind: "fill"; color: string; box: SlideBox }
   | { kind: "image"; sourceId: string; box: SlideBox }
   | {
       kind: "chart";
@@ -67,6 +68,49 @@ export function layoutPresentationSlide(
   design?: Pick<PresentationDocument, "style" | "materials">,
 ) {
   const palette = palettes[design?.style ?? "engineering"];
+  if (slide.fullPageSourceId) {
+    const elements: SlideElement[] = [
+      {
+        kind: "image",
+        sourceId: slide.fullPageSourceId,
+        box: {
+          x: 0,
+          y: 0,
+          w: presentationSize.width,
+          h: presentationSize.height,
+        },
+      },
+    ];
+    for (const region of slide.nativeRegions ?? []) {
+      const { x, y, w, h } = region.box;
+      const box = {
+        x: (x / 100) * presentationSize.width,
+        y: (y / 100) * presentationSize.height,
+        w: (w / 100) * presentationSize.width,
+        h: (h / 100) * presentationSize.height,
+      };
+      elements.push({ kind: "fill", color: region.background, box });
+      if (region.kind === "text") {
+        elements.push({
+          kind: "text",
+          text: region.text,
+          fontSize: region.fontSize,
+          color: region.color,
+          box,
+        });
+      } else {
+        const source = design?.materials.find(
+          (material) => material.id === region.chart.sourceId,
+        );
+        const data =
+          source?.kind === "data" &&
+          readPresentationChart(region.chart, source.rows);
+        if (data)
+          elements.push({ kind: "chart", type: region.chart.type, data, box });
+      }
+    }
+    return { background: palette.light, elements };
+  }
   const cover = slide.layout === "cover";
   const section = slide.layout === "section";
   const dark = cover || section;
@@ -308,6 +352,7 @@ export function presentationPreflight(document: PresentationDocument) {
   return document.slides.flatMap((slide, index) => {
     const { elements } = layoutPresentationSlide(slide, index + 1, document);
     const issues: string[] = [];
+    if (slide.fullPageSourceId) issues.push("核对图像中的文字和数据");
     if (
       elements.some((element) => {
         if (element.kind !== "text") return false;
@@ -320,7 +365,12 @@ export function presentationPreflight(document: PresentationDocument) {
       })
     )
       issues.push("文字可能超出版面或缩得过小");
-    if (slide.visualPrompt && !slide.imageSourceId && !slide.chart)
+    if (
+      slide.visualPrompt &&
+      !slide.fullPageSourceId &&
+      !slide.imageSourceId &&
+      !slide.chart
+    )
       issues.push("有待处理的配图建议");
     if (
       slide.expression?.gaps?.length ||

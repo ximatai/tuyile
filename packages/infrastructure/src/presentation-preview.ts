@@ -62,17 +62,24 @@ export async function inspectPresentationPreview(
   const height = Math.round(presentationSize.height * scale);
   const layers: OverlayOptions[] = [];
   for (const element of elements) {
-    const box = Object.fromEntries(
-      Object.entries(element.box).map(([key, value]) => [
-        key,
-        Math.round(value * scale),
-      ]),
-    ) as {
-      x: number;
-      y: number;
-      w: number;
-      h: number;
+    const x = Math.round(element.box.x * scale);
+    const y = Math.round(element.box.y * scale);
+    const box = {
+      x,
+      y,
+      w: Math.round((element.box.x + element.box.w) * scale) - x,
+      h: Math.round((element.box.y + element.box.h) * scale) - y,
     };
+    if (element.kind === "fill") {
+      layers.push({
+        input: Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}"><rect width="100%" height="100%" fill="#${element.color}"/></svg>`,
+        ),
+        left: box.x,
+        top: box.y,
+      });
+      continue;
+    }
     if (element.kind === "chart") {
       const drawing = presentationChartDrawing(
         element.data,
