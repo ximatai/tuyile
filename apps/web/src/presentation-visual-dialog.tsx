@@ -49,7 +49,14 @@ export function PresentationVisualDialog({
   const [prompt, setPrompt] = useState(
     fullPage ? "" : (slide.visualPrompt ?? ""),
   );
-  const [referenceIds, setReferenceIds] = useState<string[]>([]);
+  const previous =
+    fullPage && pageCount === 1
+      ? materials.find((item) => item.id === slide.fullPageSourceId)
+      : undefined;
+  const baseAsset = previous?.kind === "image" ? previous.assetId : undefined;
+  const [referenceIds, setReferenceIds] = useState<string[]>(
+    baseAsset ? [baseAsset] : [],
+  );
   const defaults = usage.data
     ? initialSettings(usage.data)
     : {
@@ -102,7 +109,11 @@ export function PresentationVisualDialog({
           type="button"
           className="primary"
           loading={busy}
-          disabled={!usable || (fullPage ? !landscape : !prompt.trim())}
+          disabled={
+            !usable ||
+            (fullPage && !landscape) ||
+            ((!fullPage || !!baseAsset) && !prompt.trim())
+          }
           onClick={() => {
             if (!usable || settings.format === "svg") return;
             const option = usage.data.modelOptions?.find(
@@ -116,6 +127,7 @@ export function PresentationVisualDialog({
               prompt: fullPage
                 ? prompt.trim() || "按此页内容制作适于投影的完整幻灯片。"
                 : `用于横版演示文稿的独立配图，演示标题和正文由页面系统排版。\n${prompt.trim()}`,
+              ...(baseAsset && { editBaseAssetId: baseAsset }),
               referenceIds,
               model: option?.modelId ?? modelKey,
               ...(option && { modelSelectionId: option.id }),
@@ -130,6 +142,7 @@ export function PresentationVisualDialog({
     >
       {fullPage && (
         <p>
+          {baseAsset && "已将当前页底图作为修改基准。"}
           模型会收到每页已保存的标题、正文、数据、证据及本次选中的参考图片。每页占用一次生图额度。
         </p>
       )}
@@ -152,6 +165,7 @@ export function PresentationVisualDialog({
               checked={referenceIds.includes(item.assetId)}
               disabled={
                 busy ||
+                item.assetId === baseAsset ||
                 (!referenceIds.includes(item.assetId) &&
                   referenceIds.length >= 4)
               }

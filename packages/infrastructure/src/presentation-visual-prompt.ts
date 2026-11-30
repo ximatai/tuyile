@@ -8,6 +8,10 @@ import {
   type PresentationSlide,
 } from "@tuyile/contracts";
 
+function useProtectedLayout(page: PresentationSlide) {
+  return !page.nativeRegions?.length || !!page.protectedVisual;
+}
+
 export function fullPageVisualState(
   document: PresentationDocument,
   page: PresentationSlide,
@@ -17,7 +21,7 @@ export function fullPageVisualState(
     return material?.kind === "image" ? material.assetId : null;
   };
   return {
-    deliveryProtectionVersion: 1,
+    deliveryProtectionVersion: useProtectedLayout(page) ? 1 : 0,
     fullPageSourceId: page.fullPageSourceId ?? null,
     imageSourceId: page.imageSourceId ?? null,
     fullPageAssetId: assetId(page.fullPageSourceId),
@@ -51,14 +55,22 @@ export function fullPageVisualPrompt(
     };
   });
   return [
-    "生成一整张平面正视的 16:9 演示幻灯片，用于会议投影。自主安排字体、构图、图片、数据和留白。不要画显示器外框。",
+    page.fullPageSourceId &&
+    document.materials.some(
+      (m) =>
+        m.id === page.fullPageSourceId &&
+        m.kind === "image" &&
+        m.assetId === referenceIds[0],
+    )
+      ? "第 1 张图是本页当前底图。在该底图上只修改用户指定内容，保留其他构图和内容。"
+      : "生成一整张平面正视的 16:9 演示幻灯片，用于会议投影。自主安排字体、构图、图片、数据和留白。不要画显示器外框。",
     "只在未预留的空间绘制内容。不得把待审、拟议、试点申请和未来门槛写成已批准、已实施或已达标，也不要擅自改变否定和不等号。",
-    ...(hasDeliveryEvidence(page)
+    ...(useProtectedLayout(page) && hasDeliveryEvidence(page)
       ? [
           `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。图一乐会覆盖这块区域。不要在页面任何位置重画界面、证据截图、按钮或截图内文字。说明文字放在其左侧。`,
         ]
       : []),
-    ...(page.deliveryText
+    ...(useProtectedLayout(page) && page.deliveryText
       ? [
           `区域 ${JSON.stringify(deliveryHeadingBox)} 是核定文案的整宽标题栏（百分比）。图一乐会写入核定原句。把该区域留空；页面其余部分不要重写该核定语句，尤其不要另写审批状态。`,
         ]
@@ -66,8 +78,11 @@ export function fullPageVisualPrompt(
     "仅使用已保存的页面信息。准确保留正文、数字、单位、类别和图表数值。证据原文仅供核对，不要照抄成长段落。",
     "参考用途：content 是实物或截图证据；cover-reference、page-reference 仅参考构图或风格；page-draft 是上一稿。不可把参考风格图当成事实。",
     JSON.stringify({
-      title: page.deliveryText ? undefined : page.title,
-      headingPlacedByPlatform: page.deliveryText?.quote,
+      title:
+        useProtectedLayout(page) && page.deliveryText ? undefined : page.title,
+      headingPlacedByPlatform: useProtectedLayout(page)
+        ? page.deliveryText?.quote
+        : undefined,
       body: page.body,
       layout: page.layout,
       theme: document.style,
@@ -86,6 +101,12 @@ export function fullPageVisualPrompt(
         return rows && readPresentationChart(region.chart, rows);
       }),
     }),
+    ...(page.nativeRegions?.length
+      ? [
+          "正在修改具有独立图层的背景。下列矩形由系统放置可编辑对象，只绘制背景，请勿重复画出这些对象：" +
+            JSON.stringify(page.nativeRegions.map((region) => region.box)),
+        ]
+      : []),
     creativePrompt,
   ].join("\n");
 }

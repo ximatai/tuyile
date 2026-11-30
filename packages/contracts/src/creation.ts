@@ -75,6 +75,7 @@ export const presentationImageInput = imageGenerationFields
     annotation: z.never().optional(),
     presentationId: z.uuid(),
     slideId: z.uuid(),
+    editBaseAssetId: z.uuid().optional(),
     visualKind: z.literal("full-page").optional(),
     revision: z.number().int().min(0).max(2147483646),
     count: z.literal(1),

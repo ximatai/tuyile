@@ -1479,7 +1479,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   }
                 >
                   {activeSlide.fullPageSourceId
-                    ? "重做本页视觉稿"
+                    ? "基于当前视觉稿改图"
                     : "生成本页视觉稿"}
                 </Button>
                 {activeSlide.fullPageSourceId && (
@@ -1576,7 +1576,6 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                             fullPageSourceId: output.id,
                             protectedVisual:
                               task.presentation?.deliveryProtection,
-                            nativeRegions: undefined,
                           }}
                           page={document.slides.indexOf(page) + 1}
                           materials={[

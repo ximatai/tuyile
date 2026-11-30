@@ -262,8 +262,8 @@ export class PgExecutionRepository extends PgCreationContext {
     const c = this.c;
     return (
       await c.query<AssetRow>(
-        "SELECT a.* FROM image_references r JOIN image_assets a ON a.workspace_id=r.workspace_id AND a.id=r.asset_id WHERE r.task_id=$1 AND a.state='ready'",
-        [t.id],
+        "SELECT a.* FROM image_references r JOIN image_assets a ON a.workspace_id=r.workspace_id AND a.id=r.asset_id WHERE r.task_id=$1 AND a.state='ready' ORDER BY array_position($2::uuid[], a.id)",
+        [t.id, t.input.referenceIds],
       )
     ).rows.map(asset);
   }

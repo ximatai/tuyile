@@ -101,6 +101,18 @@ export class PgTasksRepository extends PgCreationContext {
       const saved = presentationDocument.parse(target.document);
       const slide = saved.slides.find((item) => item.id === input.slideId);
       if (!slide) throw new AppError("NOT_FOUND", 404);
+      if (input.editBaseAssetId) {
+        const base = saved.materials.find(
+          (item) => item.id === slide.fullPageSourceId,
+        );
+        if (
+          input.visualKind !== "full-page" ||
+          base?.kind !== "image" ||
+          base.assetId !== input.editBaseAssetId ||
+          input.referenceIds[0] !== base.assetId
+        )
+          throw new AppError("PRESENTATION_PAGE_STALE", 409);
+      }
       if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
       if (input.visualKind !== "full-page" && slide.chart)
         throw new AppError("PRESENTATION_CHART_VISUAL", 409);

@@ -665,7 +665,6 @@ class PresentationRepository extends PgCreationContext {
                   task.input.pageVisualSnapshot?.deliveryProtectionVersion === 1
                     ? true
                     : undefined,
-                nativeRegions: undefined,
               }
             : {
                 ...item,
