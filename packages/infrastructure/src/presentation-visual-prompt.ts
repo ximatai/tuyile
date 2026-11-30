@@ -3,6 +3,7 @@ import {
   deliveryEvidenceBox,
   deliveryHeadingBox,
   hasDeliveryEvidence,
+  needsTextureRepair,
   readPresentationChart,
   type PresentationDocument,
   type PresentationSlide,
@@ -111,6 +112,11 @@ export function fullPageVisualPrompt(
                   region.sourceBox ?? region.box,
               })),
             ),
+        ]
+      : []),
+    ...(page.nativeRegions?.some(needsTextureRepair)
+      ? [
+          "纹理文字拆层：清除指定旧字的全部笔画、阴影、底框；用织纹、照片或渐变的连续纹理修复其下方，待叠字区也需要完整纹理，不能留白。页面其他内容依照改图指令保留。",
         ]
       : []),
     creativePrompt,

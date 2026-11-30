@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Input, Modal, Select } from "@tuyile/ui";
 import {
   presentationDocument,
+  needsTextureRepair,
   type PresentationDocument,
   type PresentationSlide,
   type PresentationNativeRegion,
@@ -72,6 +73,7 @@ export function PresentationLayers({
             }}
             onPointerDown={(e) => {
               select(i);
+              if (needsTextureRepair(item)) return;
               e.currentTarget.setPointerCapture(e.pointerId);
               drag.current = { x: e.clientX, y: e.clientY, box: item.box };
             }}
@@ -135,6 +137,7 @@ export function PresentationLayers({
         <label>
           图层文字
           <Input.TextArea
+            disabled={needsTextureRepair(region)}
             value={region.text}
             maxLength={240}
             onChange={(e) => update({ ...region, text: e.target.value })}
@@ -168,6 +171,7 @@ export function PresentationLayers({
           <label key={key}>
             {["左边距", "上边距", "宽度", "高度"][i]}（%）
             <Input
+              disabled={needsTextureRepair(region)}
               type="number"
               min={0}
               max={100}
@@ -186,6 +190,12 @@ export function PresentationLayers({
           </label>
         ))}
       </div>
+      {needsTextureRepair(region) && (
+        <Alert
+          type="info"
+          title="请先修复纹理底图，核对旧字已清除后再移动或改字。"
+        />
+      )}
       {!valid && (
         <Alert
           type="warning"

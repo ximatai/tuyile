@@ -127,10 +127,11 @@ export function presentationRoutes(
     );
   });
   app.post("/api/presentations/:id/visuals/:taskId/apply", async (c) => {
-    const { revision, acceptNewer } = z
+    const { revision, acceptNewer, textureVerified } = z
       .object({
         revision: savePresentationInput.shape.revision,
         acceptNewer: z.boolean().optional(),
+        textureVerified: z.boolean().optional(),
       })
       .parse(await c.req.json());
     return c.json(
@@ -140,6 +141,7 @@ export function presentationRoutes(
         id.parse(c.req.param("taskId")),
         revision,
         acceptNewer,
+        textureVerified,
       ),
     );
   });

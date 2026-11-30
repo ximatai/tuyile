@@ -30,6 +30,9 @@ const messages: Record<string, string> = {
     "需求、引用文案与风格合计不能超过 12000 字符，请精简后再提交。",
   PRESENTATION_SLIDE_LOCKED:
     "所选页面已锁定，解锁后才能让 Agent 修改或采用配图。",
+  PRESENTATION_LAYERED_VISUAL: "此页已有独立图层，请用整页改图更新底图。",
+  PRESENTATION_TEXTURE_REVIEW:
+    "本页有待修复的纹理文字，请使用修复纹理底图，并核对原字已清除。",
   PRESENTATION_PAGE_STALE:
     "标题、正文、数据或参考已更改。请为当前页面重新生成视觉稿。",
   PRESENTATION_PAGE_OUTPUT_ASPECT:

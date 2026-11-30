@@ -256,3 +256,51 @@ it("labels each series and supplies a numerical scale for charts without explici
     "25",
   ]);
 });
+
+it("keeps textured lettering in the original bitmap until cleanup and moves the transparent layer without a fill", async () => {
+  const {
+    layoutPresentationSlide,
+    layersOnNewBackground,
+    mergePresentationRegions,
+  } = await import("@tuyile/contracts");
+  const region = {
+    kind: "text" as const,
+    texturedBackground: true as const,
+    text: "初样",
+    background: "FFFFFF",
+    color: "142A39",
+    fontSize: 28,
+    box: { x: 8, y: 30, w: 36, h: 15 },
+  };
+  const slide = {
+    id: crypto.randomUUID(),
+    x: 0,
+    y: 0,
+    title: "展签",
+    layout: "text" as const,
+    body: [],
+    sourceIds: [],
+    fullPageSourceId: crypto.randomUUID(),
+    nativeRegions: [region],
+  };
+  expect(
+    layoutPresentationSlide(slide, 1).elements.map((item) => item.kind),
+  ).toEqual(["image"]);
+  expect(layersOnNewBackground([region])).toEqual([region]);
+  expect(
+    mergePresentationRegions(
+      [region],
+      [{ ...region, editIndex: 0, text: "定稿" }],
+    ),
+  ).toBeUndefined();
+  const clean = layersOnNewBackground([region], true);
+  const moved = mergePresentationRegions(clean, [
+    { ...region, editIndex: 0, text: "定稿", box: { ...region.box, x: 50 } },
+  ]);
+  const rendered = layoutPresentationSlide(
+    { ...slide, nativeRegions: moved },
+    1,
+  ).elements;
+  expect(rendered.map((item) => item.kind)).toEqual(["image", "text"]);
+  expect(rendered[1]).toMatchObject({ text: "定稿" });
+});

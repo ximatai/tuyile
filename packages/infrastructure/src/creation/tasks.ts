@@ -2,6 +2,7 @@ import {
   composeCreativePrompt,
   hasProtectedPresentationVisual,
   presentationDocument,
+  needsTextureRepair,
 } from "@tuyile/contracts";
 import type { ToolBinding } from "@tuyile/contracts";
 import type { TaskRow, OutputRow } from "./rows.js";
@@ -101,6 +102,12 @@ export class PgTasksRepository extends PgCreationContext {
       const saved = presentationDocument.parse(target.document);
       const slide = saved.slides.find((item) => item.id === input.slideId);
       if (!slide) throw new AppError("NOT_FOUND", 404);
+      if (
+        input.repairTexture &&
+        (!input.editBaseAssetId ||
+          !slide.nativeRegions?.some(needsTextureRepair))
+      )
+        throw new AppError("PRESENTATION_PAGE_STALE", 409);
       if (input.editBaseAssetId) {
         const base = saved.materials.find(
           (item) => item.id === slide.fullPageSourceId,
@@ -114,6 +121,8 @@ export class PgTasksRepository extends PgCreationContext {
           throw new AppError("PRESENTATION_PAGE_STALE", 409);
       }
       if (slide.locked) throw new AppError("PRESENTATION_SLIDE_LOCKED", 409);
+      if (input.visualKind !== "full-page" && slide.nativeRegions?.length)
+        throw new AppError("PRESENTATION_LAYERED_VISUAL", 409);
       if (input.visualKind !== "full-page" && slide.chart)
         throw new AppError("PRESENTATION_CHART_VISUAL", 409);
       if (

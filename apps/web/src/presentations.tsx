@@ -25,6 +25,7 @@ import {
 import {
   layoutPresentationSlide,
   layersOnNewBackground,
+  needsTextureRepair,
   presentationSize,
   presentationImageRoles,
   presentationStyles,
@@ -1500,6 +1501,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                   disabled={
                     busy ||
                     activeSlide.locked ||
+                    !!activeSlide.nativeRegions?.length ||
                     !!activeSlide.chart ||
                     hasProtectedPresentationVisual(activeSlide)
                   }
@@ -1519,9 +1521,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                     setVisual({ pages: [activeSlide], fullPage: true })
                   }
                 >
-                  {activeSlide.fullPageSourceId
-                    ? "基于当前视觉稿改图"
-                    : "生成本页视觉稿"}
+                  {activeSlide.nativeRegions?.some(needsTextureRepair)
+                    ? "修复纹理底图"
+                    : activeSlide.fullPageSourceId
+                      ? "基于当前视觉稿改图"
+                      : "生成本页视觉稿"}
                 </Button>
                 {activeSlide.fullPageSourceId && (
                   <Button
@@ -1618,6 +1622,25 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                       <small>{new ApiError(task.errorCode).message}</small>
                     )}
                     {output &&
+                      fullPage &&
+                      page?.nativeRegions?.some(
+                        (r) => r.kind === "text" && r.texturedBackground,
+                      ) && (
+                        <details
+                          open={
+                            task.presentation?.repairTexture &&
+                            task.presentation.appliedRevision === null
+                          }
+                        >
+                          <summary>检查叠字前的底图</summary>
+                          <img
+                            className="presentation-visual-result"
+                            src={imageUrl(output.id)}
+                            alt="用于检查旧字残留的底图"
+                          />
+                        </details>
+                      )}
+                    {output &&
                       (fullPage && page ? (
                         <SlidePreview
                           slide={{
@@ -1625,6 +1648,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                             fullPageSourceId: output.id,
                             nativeRegions: layersOnNewBackground(
                               page.nativeRegions,
+                              !!task.presentation?.repairTexture,
                             ),
                             protectedVisual:
                               task.presentation?.deliveryProtection,
@@ -1692,9 +1716,21 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                 ))
                               )
                                 return;
+                              if (
+                                task.presentation?.repairTexture &&
+                                !(await confirm(
+                                  "已检查叠字前的底图，确认所有待拆文字和残笔均已清除？",
+                                ))
+                              )
+                                return;
                               const saved = await api<PresentationSnapshot>(
                                 `${endpoint}/visuals/${task.id}/apply`,
-                                { revision: current.revision, acceptNewer },
+                                {
+                                  revision: current.revision,
+                                  acceptNewer,
+                                  textureVerified:
+                                    !!task.presentation?.repairTexture,
+                                },
                                 lifetime.current!.signal,
                               );
                               state.queries.setQueryData(
@@ -2273,6 +2309,15 @@ ${details}`,
             }
           />
         )}
+        {candidate?.rebuildVisual === "regions" &&
+          candidate.draft?.slides.some((slide) =>
+            slide.nativeRegions?.some(needsTextureRepair),
+          ) && (
+            <Alert
+              type="info"
+              title="文字位于纹理背景上。采用方案后，先修复并核对底图，再拖动或修改文字。"
+            />
+          )}
         {candidate?.rebuildVisual === "check" &&
           candidate.draft?.visualFindings && (
             <section>

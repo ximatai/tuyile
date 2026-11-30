@@ -1087,3 +1087,112 @@ it("keeps original evidence and exact decision wording above a full-page generat
     true,
   );
 });
+
+it("unlocks textured lettering only after a verified repair to its own background", async () => {
+  const { principal, creation, png } = fixture;
+  const image = await creation.upload(principal, png);
+  const deck = await presentations.create(principal, "清理复杂底图");
+  const sourceId = randomUUID(),
+    slideId = randomUUID();
+  const saved = await presentations.save(principal, deck.id, deck.revision, {
+    schemaVersion: 1,
+    materials: [
+      {
+        id: sourceId,
+        kind: "image",
+        role: "page-draft",
+        assetId: image.id,
+        label: "原稿",
+        x: 0,
+        y: 0,
+      },
+    ],
+    slides: [
+      {
+        id: slideId,
+        x: 0,
+        y: 0,
+        title: "展签",
+        layout: "text",
+        body: [],
+        sourceIds: [],
+        fullPageSourceId: sourceId,
+        nativeRegions: [
+          {
+            kind: "text",
+            texturedBackground: true,
+            box: { x: 10, y: 10, w: 30, h: 20 },
+            text: "原字",
+            fontSize: 40,
+            color: "FFFFFF",
+            background: "335599",
+          },
+        ],
+      },
+    ],
+  });
+  const input = {
+    presentationId: deck.id,
+    slideId,
+    revision: saved.revision,
+    requestKey: randomUUID(),
+    model: "test-image",
+    prompt: "重建字下纹理",
+    referenceIds: [image.id],
+    count: 1 as const,
+    width: 1024,
+    height: 576,
+    format: "png" as const,
+    quality: "medium" as const,
+  };
+  await expect(
+    creation.submitPresentation(principal, input),
+  ).rejects.toMatchObject({ code: "PRESENTATION_LAYERED_VISUAL" });
+  const ordinary = await creation.submitPresentation(principal, {
+    ...input,
+    visualKind: "full-page",
+  });
+  const repair = await creation.submitPresentation(principal, {
+    ...input,
+    requestKey: randomUUID(),
+    visualKind: "full-page",
+    editBaseAssetId: image.id,
+    repairTexture: true,
+  });
+  expect(repair.presentation?.repairTexture).toBe(true);
+  await fixture.worker();
+  for (const task of [ordinary, repair])
+    await expect
+      .poll(
+        async () =>
+          (await presentations.visualJobs(principal, deck.id)).find(
+            (j) => j.id === task.id,
+          )?.state,
+      )
+      .toBe("succeeded");
+  for (const [taskId, verified] of [
+    [ordinary.id, true],
+    [repair.id, false],
+  ] as const)
+    await expect(
+      presentations.applyVisual(
+        principal,
+        deck.id,
+        taskId,
+        saved.revision,
+        false,
+        verified,
+      ),
+    ).rejects.toMatchObject({ code: "PRESENTATION_TEXTURE_REVIEW" });
+  const accepted = await presentations.applyVisual(
+    principal,
+    deck.id,
+    repair.id,
+    saved.revision,
+    false,
+    true,
+  );
+  expect(accepted.document.slides[0].nativeRegions?.[0].cleanBackground).toBe(
+    true,
+  );
+});

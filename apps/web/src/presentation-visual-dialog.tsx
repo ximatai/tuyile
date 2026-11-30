@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { needsTextureRepair } from "@tuyile/contracts";
 import type {
   ImageUsage,
   PresentationDocument,
@@ -47,7 +48,11 @@ export function PresentationVisualDialog({
   });
   const [overrides, setSettings] = useState<ImageSettings>();
   const [prompt, setPrompt] = useState(
-    fullPage ? "" : (slide.visualPrompt ?? ""),
+    fullPage
+      ? pageCount === 1 && slide.nativeRegions?.some(needsTextureRepair)
+        ? "仅清除待拆文字及残笔，重建字下纹理，与周围自然衔接，保留其余内容和位置。"
+        : ""
+      : (slide.visualPrompt ?? ""),
   );
   const previous =
     fullPage && pageCount === 1
@@ -128,6 +133,10 @@ export function PresentationVisualDialog({
                 ? prompt.trim() || "按此页内容制作适于投影的完整幻灯片。"
                 : `用于横版演示文稿的独立配图，演示标题和正文由页面系统排版。\n${prompt.trim()}`,
               ...(baseAsset && { editBaseAssetId: baseAsset }),
+              ...(baseAsset &&
+                slide.nativeRegions?.some(needsTextureRepair) && {
+                  repairTexture: true as const,
+                }),
               referenceIds,
               model: option?.modelId ?? modelKey,
               ...(option && { modelSelectionId: option.id }),

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   hasProtectedPresentationVisual,
   layersOnNewBackground,
+  needsTextureRepair,
   protectedVisualBoxes,
   composeCreativePrompt,
   type PresentationImageInput,
@@ -400,7 +401,7 @@ class PresentationRepository extends PgCreationContext {
                 ? "做只读核对。将整页视觉稿中的文字、数字、单位、图表、截图与 target 及已授权材料逐项比较。优先标出待审批与已批准不一致、历史实绩和未来门槛混淆，以及原始证据图被重绘的情况。返回顶层 visualFindings 数组，最多12条，每条简述不一致、漏项或无法确认；未发现则返回 []。slides 仍返回 target 的单页结构以供关联，切勿改写文稿内容。"
                 : input.rebuildVisual === "page"
                   ? "把当前整页视觉稿重建为原生文字、图片或图表对象。以 target 的结构化内容和已授权原始素材为准，参考渲染图的层级、颜色和构图。只返回该页，保留必需事实与口径。原图不作为新页的前景图片。"
-                  : `对当前整页视觉稿，仅转换用户指定区域。只返回该页，沿用 target 的标题、正文、layout、chart 与引用（加入区域图表的原表 UUID）、不用改变整页构图。nativeRegions 是局部对象数组（1到4个），仅列出本次处理的区域。修改或移动现有图层时，用 editIndex 指向 target.nativeRegions 中从零开始的下标，并返回新位置及完整对象。若未指定下标，替换时须完整覆盖该区域；系统保留未相交的已有区域。坐标 box:{x,y,w,h} 用整页百分比，原点左上；区域覆盖完整旧对象，互不重叠；background 从区域周围选相近的六位 RGB 颜色，不写 #。文本用 {kind:'text',box,background,text,color,fontSize}，color 六位 RGB，fontSize 10–90；若要保留大号指标的位置，写 align（left/center/right）和 bold，若原来是数字，sourceValue 写原始数字与百分号。原生图表用 {kind:'chart',box,background,chart}，宽高至少为整页 15%，chart 必须从已授权原表选列。每张图表必须附 appearance，且 pointLabels 为布尔值。先检查原图是否在数据点旁显示数字，确定 pointLabels，再逐项提取可见样式。例如 appearance:{axis:{min,max,step},unit:"percent-points",decimals:1,pointLabels:true,seriesColor:"2365A5",lineWidth:2.5}。未能确认的轴范围和样式可省略。原表的百分数如 95.6 应显示 95.6%，不要改成 Excel 分数。保留来源事实和单位。仅在平整背景的区域使用此功能。`,
+                  : `对当前整页视觉稿，仅转换用户指定区域。只返回该页，沿用 target 的标题、正文、layout、chart 与引用（加入区域图表的原表 UUID）、不用改变整页构图。nativeRegions 是局部对象数组（1到4个），仅列出本次处理的区域。修改或移动现有图层时，用 editIndex 指向 target.nativeRegions 中从零开始的下标，并返回新位置及完整对象。若未指定下标，替换时须完整覆盖该区域；系统保留未相交的已有区域。坐标 box:{x,y,w,h} 用整页百分比，原点左上；区域覆盖完整旧对象，互不重叠；background 从区域周围选相近的六位 RGB 颜色，不写 #。文本用 {kind:'text',box,background,text,color,fontSize}，color 六位 RGB，fontSize 10–90；若要保留大号指标的位置，写 align（left/center/right）和 bold，若原来是数字，sourceValue 写原始数字与百分号。原生图表用 {kind:'chart',box,background,chart}，宽高至少为整页 15%，chart 必须从已授权原表选列。每张图表必须附 appearance，且 pointLabels 为布尔值。先检查原图是否在数据点旁显示数字，确定 pointLabels，再逐项提取可见样式。例如 appearance:{axis:{min,max,step},unit:"percent-points",decimals:1,pointLabels:true,seriesColor:"2365A5",lineWidth:2.5}。未能确认的轴范围和样式可省略。原表的百分数如 95.6 应显示 95.6%，不要改成 Excel 分数。保留来源事实和单位。文字直接叠在纹理、照片或渐变上时，仍返回准确位置、文字和可读字号，额外设置 texturedBackground:true。系统将标记待修复，用户可用改图生成无字底图；采用后以透明文字层叠加。平整色块沿用普通背景。`,
           }),
           ...(review && {
             renderImageId: "current-page-render",
@@ -567,6 +568,7 @@ class PresentationRepository extends PgCreationContext {
     taskId: string,
     revision: number,
     acceptNewer = false,
+    textureVerified = false,
   ) {
     const current = await this.read(p, id, true);
     const { rows } = await this.c.query<{
@@ -627,10 +629,18 @@ class PresentationRepository extends PgCreationContext {
         throw new AppError("PRESENTATION_VISUAL_STALE", 409);
       }
     }
+    if (!fullPage && slide.nativeRegions?.length)
+      throw new AppError("PRESENTATION_LAYERED_VISUAL", 409);
     if (!fullPage && slide.chart)
       throw new AppError("PRESENTATION_CHART_VISUAL", 409);
     if (!fullPage && hasProtectedPresentationVisual(slide))
       throw new AppError("PRESENTATION_EXPRESSION_VISUAL", 409);
+    if (
+      fullPage &&
+      slide.nativeRegions?.some(needsTextureRepair) &&
+      !(task.input.repairTexture && textureVerified)
+    )
+      throw new AppError("PRESENTATION_TEXTURE_REVIEW", 409);
     const oldImage = slide.imageSourceId;
     const existing = current.document.materials.find(
       (item) =>
@@ -663,7 +673,10 @@ class PresentationRepository extends PgCreationContext {
             ? {
                 ...item,
                 fullPageSourceId: materialId,
-                nativeRegions: layersOnNewBackground(item.nativeRegions),
+                nativeRegions: layersOnNewBackground(
+                  item.nativeRegions,
+                  !!task.input.repairTexture && textureVerified,
+                ),
                 protectedVisual:
                   task.input.pageVisualSnapshot?.deliveryProtectionVersion === 1
                     ? true
@@ -811,9 +824,18 @@ export class PgPresentations {
     taskId: string,
     revision: number,
     acceptNewer = false,
+    textureVerified = false,
   ) {
     return this.tx.write(
-      (c) => this.repo(c).applyVisual(p, id, taskId, revision, acceptNewer),
+      (c) =>
+        this.repo(c).applyVisual(
+          p,
+          id,
+          taskId,
+          revision,
+          acceptNewer,
+          textureVerified,
+        ),
       [p.id],
     );
   }

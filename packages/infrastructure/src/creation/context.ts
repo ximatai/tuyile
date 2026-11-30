@@ -156,6 +156,8 @@ export class PgCreationContext {
               slideId: r.presentation_slide_id,
               revision: r.presentation_revision,
               appliedRevision: r.presentation_applied_revision,
+              ...("repairTexture" in r.input &&
+                r.input.repairTexture && { repairTexture: true as const }),
               ...(r.input.pageVisualSnapshot?.deliveryProtectionVersion ===
                 1 && { deliveryProtection: true as const }),
               ...("visualKind" in r.input &&

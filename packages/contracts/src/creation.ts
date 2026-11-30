@@ -75,6 +75,7 @@ export const presentationImageInput = imageGenerationFields
     annotation: z.never().optional(),
     presentationId: z.uuid(),
     slideId: z.uuid(),
+    repairTexture: z.literal(true).optional(),
     editBaseAssetId: z.uuid().optional(),
     visualKind: z.literal("full-page").optional(),
     revision: z.number().int().min(0).max(2147483646),
@@ -138,6 +139,7 @@ export interface ImageTask {
     revision: number;
     appliedRevision: number | null;
     visualKind?: "full-page";
+    repairTexture?: true;
     deliveryProtection?: true;
   };
   requestKey: string;

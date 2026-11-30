@@ -120,6 +120,7 @@ export const presentationNativeRegion = z.discriminatedUnion("kind", [
   z.object({
     ...regionBase,
     kind: z.literal("text"),
+    texturedBackground: z.literal(true).optional(),
     text: plainText(240),
     color: regionColor,
     fontSize: z.number().int().min(10).max(90),
@@ -140,6 +141,14 @@ export const presentationNativeRegion = z.discriminatedUnion("kind", [
   }),
 ]);
 export type PresentationNativeRegion = z.infer<typeof presentationNativeRegion>;
+
+export function needsTextureRepair(region: PresentationNativeRegion) {
+  return (
+    region.kind === "text" &&
+    !!region.texturedBackground &&
+    !region.cleanBackground
+  );
+}
 
 export const deliveryHeadingBox = { x: 0, y: 0, w: 100, h: 15 };
 export const deliveryEvidenceBox = { x: 53, y: 19, w: 44, h: 67 };
@@ -521,7 +530,7 @@ export function presentationDraftProblems(
       );
       if (!merged)
         problems.push(
-          `${location}.nativeRegions · 新区域须完整覆盖被替换的旧对象，合并后最多 4 个区域。`,
+          `${location}.nativeRegions · 待修复纹理图层须先修复底图。新区域须完整覆盖被替换的旧对象，合并后最多 4 个区域。`,
         );
       const sourceIds = new Set([
         ...(context.target?.sourceIds ?? []),
@@ -779,6 +788,7 @@ export function mergePresentationRegions(
     }
     if (replaced.has(index)) return undefined;
     const old = existing[index];
+    if (needsTextureRepair(old)) return undefined;
     const a = item.box,
       b = old.box;
     if (
@@ -790,6 +800,9 @@ export function mergePresentationRegions(
     const moved = a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h;
     next.push({
       ...item,
+      ...(old.kind === "text" &&
+        item.kind === "text" &&
+        old.texturedBackground && { texturedBackground: true as const }),
       ...(old.cleanBackground && { cleanBackground: true as const }),
       ...(!old.cleanBackground &&
         (old.sourceBox || moved) && {
@@ -933,9 +946,11 @@ export function parsePresentationTable(text: string) {
 
 export function layersOnNewBackground(
   regions: PresentationSlide["nativeRegions"],
+  textureVerified = false,
 ) {
-  return regions?.map(({ sourceBox, sourceBackground, ...layer }) => ({
-    ...layer,
-    cleanBackground: true as const,
-  }));
+  return regions?.map((region) => {
+    if (needsTextureRepair(region) && !textureVerified) return region;
+    const { sourceBox, sourceBackground, ...layer } = region;
+    return { ...layer, cleanBackground: true as const };
+  });
 }

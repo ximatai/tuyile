@@ -3,6 +3,7 @@ import {
   readExpressionCell,
 } from "./presentation-expression.js";
 import {
+  needsTextureRepair,
   readPresentationChart,
   deliveryHeadingBox,
   deliveryEvidenceBox,
@@ -121,7 +122,7 @@ export function layoutPresentationSlide(
       },
     ];
     for (const region of slide.nativeRegions ?? []) {
-      if (region.sourceBox)
+      if (region.sourceBox && !needsTextureRepair(region))
         elements.push({
           kind: "fill",
           color: region.sourceBackground ?? region.background,
@@ -172,7 +173,9 @@ export function layoutPresentationSlide(
     }
     for (const region of slide.nativeRegions ?? []) {
       const box = slideBoxFromPercent(region.box);
-      elements.push({ kind: "fill", color: region.background, box });
+      if (needsTextureRepair(region)) continue;
+      if (region.kind !== "text" || !region.texturedBackground)
+        elements.push({ kind: "fill", color: region.background, box });
       if (region.kind === "text") {
         elements.push({
           kind: "text",
@@ -435,6 +438,8 @@ export function presentationPreflight(document: PresentationDocument) {
     const { elements } = layoutPresentationSlide(slide, index + 1, document);
     const issues: string[] = [];
     if (slide.fullPageSourceId) issues.push("核对图像中的文字和数据");
+    if (slide.nativeRegions?.some(needsTextureRepair))
+      issues.push("纹理文字仍在底图中，采用修复底图后可独立编辑");
     if (
       elements.some((element) => {
         if (element.kind !== "text") return false;
