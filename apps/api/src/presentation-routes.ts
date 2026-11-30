@@ -207,23 +207,32 @@ export function presentationRoutes(
       ),
     );
   });
-  app.get("/api/presentations/:id/pptx", async (c) => {
-    const { name, bytes } = await service.export(
-      c.get("session").user,
-      id.parse(c.req.param("id")),
-      revisionParam.optional().parse(c.req.query("revision")),
-    );
-    c.header(
-      "Content-Type",
-      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    );
-    const filename = encodeURIComponent(
-      Buffer.from(name.replace(/[\\/]/g, "_"), "utf8").toString("utf8"),
-    ).replace(/['()*]/g, (s) => "%" + s.charCodeAt(0).toString(16));
-    c.header(
-      "Content-Disposition",
-      `attachment; filename="presentation.pptx"; filename*=UTF-8''${filename}.pptx`,
-    );
-    return c.body(bytes);
-  });
+  for (const format of ["pptx", "pdf", "images"] as const)
+    app.get(`/api/presentations/:id/${format}`, async (c) => {
+      const ext = format === "images" ? "zip" : format;
+      c.header("Cache-Control", "no-store");
+      const { name, bytes } = await service.export(
+        c.get("session").user,
+        id.parse(c.req.param("id")),
+        revisionParam.optional().parse(c.req.query("revision")),
+        format,
+        c.req.raw.signal,
+      );
+      c.header(
+        "Content-Type",
+        format === "pdf"
+          ? "application/pdf"
+          : format === "images"
+            ? "application/zip"
+            : "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      );
+      const filename = encodeURIComponent(
+        Buffer.from(name.replace(/[\\/]/g, "_"), "utf8").toString("utf8"),
+      ).replace(/['()*]/g, (s) => "%" + s.charCodeAt(0).toString(16));
+      c.header(
+        "Content-Disposition",
+        `attachment; filename="presentation.${ext}"; filename*=UTF-8''${filename}.${ext}`,
+      );
+      return c.body(new Uint8Array(bytes).buffer);
+    });
 }

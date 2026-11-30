@@ -15,20 +15,19 @@ export function presentationChartDrawing(
   const values = data.series.flatMap((series) => series.values);
   const range = appearance?.axis;
   const low = range?.min ?? Math.min(0, ...values);
-  const high = range?.max ?? Math.max(0, ...values);
-  const step = range && (range.step ?? (range.max - range.min) / 5);
+  const high = range?.max ?? (Math.max(0, ...values) || (low === 0 ? 1 : 0));
+  const step = range?.step ?? (high - low) / 5;
   const format = (value: number) =>
     (appearance?.decimals === undefined
       ? String(Math.round(value * 1e6) / 1e6)
       : value.toFixed(appearance.decimals)) +
     (appearance?.unit === "percent-points" ? "%" : "");
-  const tickValues =
-    range && step
-      ? Array.from(
-          { length: 1 + Math.floor((range.max - range.min) / step + 1e-8) },
-          (_, index) => range.min + step * index,
-        )
-      : [];
+  const tickValues = step
+    ? Array.from(
+        { length: 1 + Math.floor((high - low) / step + 1e-8) },
+        (_, index) => low + step * index,
+      )
+    : [];
   const pad = Math.max(12, Math.min(width, height) / 14);
   const axisWidth = Math.max(
     0,
@@ -37,7 +36,8 @@ export function presentationChartDrawing(
   const left = Math.max(pad, Math.min(axisWidth, width * 0.45));
   const top = appearance?.pointLabels ? Math.max(pad, 17) : pad;
   const plotWidth = width - left - pad;
-  const plotHeight = height - top - pad;
+  const legendHeight = data.series.length > 1 ? 15 : 0;
+  const plotHeight = height - top - pad - legendHeight;
   const y = (v: number) =>
     top + plotHeight * (1 - (v - low) / (high - low || 1));
   const cell = plotWidth / data.labels.length;
@@ -52,7 +52,9 @@ export function presentationChartDrawing(
     Math.ceil(10 / (step ? (plotHeight * step) / (high - low) : 10)),
   );
   const ticks = tickValues.flatMap((value, index) =>
-    index % tickStride === 0
+    index === 0 ||
+    index === tickValues.length - 1 ||
+    (index % tickStride === 0 && tickValues.length - 1 - index >= tickStride)
       ? [{ label: format(value), x: left - 3, y: y(value) }]
       : [],
   );
@@ -110,10 +112,34 @@ export function presentationChartDrawing(
       : [];
   const stride = Math.ceil(data.labels.length / 7);
   return {
+    legend: legendHeight
+      ? data.series.map((series, index) => {
+          const column = width / data.series.length;
+          return {
+            name: series.name,
+            color: colorFor(index),
+            x: index * column + 3,
+            y: height - 3,
+            textWidth: Math.min(
+              column - 15,
+              [...series.name].reduce(
+                (n, c) => n + (c.charCodeAt(0) > 255 ? 9 : 5.5),
+                0,
+              ),
+            ),
+          };
+        })
+      : [],
     axis: { x1: left, x2: width - pad, y: baseline },
     labels: data.labels.flatMap((label, index) =>
       index % stride === 0
-        ? [{ label: label.slice(0, 10), x: x(index), y: height - pad * 0.35 }]
+        ? [
+            {
+              label: label.slice(0, 10),
+              x: x(index),
+              y: height - legendHeight - pad * 0.35,
+            },
+          ]
         : [],
     ),
     bars,

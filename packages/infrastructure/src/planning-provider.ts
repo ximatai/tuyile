@@ -122,6 +122,23 @@ export class CompatiblePlanningProvider implements PlanningProvider {
                   : (text?.text ?? input.instruction),
               ).slice(0, 180),
             ],
+            ...(input.rebuildVisual === "regions" && {
+              nativeRegions: [
+                input.target?.nativeRegions?.length
+                  ? {
+                      ...input.target.nativeRegions[0],
+                      editIndex: 0,
+                    }
+                  : {
+                      kind: "text",
+                      text: "合成指标",
+                      color: "153957",
+                      fontSize: 24,
+                      background: "FFFFFF",
+                      box: { x: 10, y: 24, w: 35, h: 18 },
+                    },
+              ],
+            }),
             notes: "介绍资料中的重点。",
             sourceIds: [data?.id ?? image?.id, text?.id].filter(Boolean),
             imageSourceId: data ? undefined : image?.id,

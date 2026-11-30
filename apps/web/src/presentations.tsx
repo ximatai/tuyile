@@ -242,6 +242,26 @@ function SlidePreview({
                   strokeWidth={drawing.lineWidth}
                 />
               ))}
+              {drawing.legend.map((item, i) => (
+                <g key={i}>
+                  <rect
+                    x={item.x}
+                    y={item.y - 7}
+                    width={7}
+                    height={7}
+                    fill={"#" + item.color}
+                  />
+                  <text
+                    x={item.x + 10}
+                    y={item.y}
+                    fontSize={9}
+                    textLength={item.textWidth}
+                    lengthAdjust="spacingAndGlyphs"
+                  >
+                    {item.name}
+                  </text>
+                </g>
+              ))}
               {drawing.ticks.map((item) => (
                 <text
                   key={item.y}
@@ -387,6 +407,9 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
+  const [exportFormat, setExportFormat] = useState<"pptx" | "pdf" | "images">(
+    "pptx",
+  );
   const [layerEditor, setLayerEditor] = useState(false);
   const [materialDialog, setMaterialDialog] = useState(false);
   const [candidate, setCandidate] = useState<PresentationJob>();
@@ -631,11 +654,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
   const dataSource = document.materials.find(
     (item) => item.id === dataSourceId && item.kind === "data",
   );
-  const download = () =>
+  const download = (format: "pptx" | "pdf" | "images") =>
     void run(async () => {
       const saved = await save();
       const response = await fetch(
-        `/api${endpoint}/pptx?revision=${saved.revision}`,
+        `/api${endpoint}/${format}?revision=${saved.revision}`,
         {
           signal: lifetime.current!.signal,
           credentials: "same-origin",
@@ -645,7 +668,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
       const url = URL.createObjectURL(await response.blob());
       const anchor = window.document.createElement("a");
       anchor.href = url;
-      anchor.download = `${load.data!.name}.pptx`;
+      anchor.download = `${load.data!.name}.${format === "images" ? "zip" : format}`;
       anchor.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     });
@@ -739,15 +762,26 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         >
           保存
         </Button>
+        <Select
+          aria-label="导出格式"
+          value={exportFormat}
+          onChange={setExportFormat}
+          options={[
+            { value: "pptx", label: "PowerPoint" },
+            { value: "pdf", label: "PDF" },
+            { value: "images", label: "逐页 PNG" },
+          ]}
+        />
         <Button
           disabled={busy || !document.slides.length}
           onClick={() =>
             warnings.length || renderProblems?.length
               ? setShowPreflight(true)
-              : download()
+              : download(exportFormat)
           }
         >
-          导出 PPTX
+          导出{" "}
+          {exportFormat === "images" ? "逐页 PNG" : exportFormat.toUpperCase()}
         </Button>
       </div>
       {error && <Alert type="error" title={error} />}
@@ -1768,16 +1802,24 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
         open={showPreflight}
         onCancel={() => setShowPreflight(false)}
         footer={
-          <Button
-            className="primary"
-            type="button"
-            loading={busy}
-            onClick={download}
-          >
-            {document.slides.some((slide) => slide.fullPageSourceId)
-              ? "下载 PPTX"
-              : "下载可编辑 PPTX"}
-          </Button>
+          <>
+            <Button disabled={busy} onClick={() => download("images")}>
+              下载逐页 PNG
+            </Button>
+            <Button disabled={busy} onClick={() => download("pdf")}>
+              下载 PDF
+            </Button>
+            <Button
+              className="primary"
+              type="button"
+              loading={busy}
+              onClick={() => download("pptx")}
+            >
+              {document.slides.some((slide) => slide.fullPageSourceId)
+                ? "下载 PPTX"
+                : "下载可编辑 PPTX"}
+            </Button>
+          </>
         }
       >
         {warnings.length ? (

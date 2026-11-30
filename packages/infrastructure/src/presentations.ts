@@ -26,6 +26,7 @@ import {
   type PlanningMessages,
 } from "@tuyile/core";
 import sharp from "sharp";
+import { exportPresentationPages } from "./presentation-page-export.js";
 import { PgAgentRepository } from "./creation/agent.js";
 import { PgCreationContext, asset } from "./creation/context.js";
 import { PgTasksRepository } from "./creation/tasks.js";
@@ -857,43 +858,63 @@ export class PgPresentations {
       this.activeInspections--;
     }
   }
-  async export(p: Principal, id: string, revision?: number) {
+  async export(
+    p: Principal,
+    id: string,
+    revision?: number,
+    format: "pptx" | "pdf" | "images" = "pptx",
+    signal?: AbortSignal,
+  ) {
     const { current, assets } = await this.tx.read((c) =>
       this.repo(c).exportInputs(p, id, revision),
     );
     if (!current.document.slides.length)
       throw new AppError("PRESENTATION_EMPTY", 409);
+    if (this.activeInspections >= maxConcurrentPresentationInspections)
+      throw new AppError("PRESENTATION_RENDER_BUSY", 429);
+    this.activeInspections++;
     try {
-      const bytes = await exportPresentationPptx(
-        current.name,
-        current.document,
-        async (assetId) => {
-          const image = assets.get(assetId);
-          if (!image) throw new AppError("REFERENCE_UNAVAILABLE", 409);
-          const source = await this.files.read(
-            image,
-            image.mime === "image/svg+xml",
-          );
-          const { data, info } = await sharp(source, {
-            limitInputPixels: 32_000_000,
+      signal?.throwIfAborted();
+      const readImage = async (assetId: string) => {
+        signal?.throwIfAborted();
+        const image = assets.get(assetId);
+        if (!image) throw new AppError("REFERENCE_UNAVAILABLE", 409);
+        const source = await this.files.read(
+          image,
+          image.mime === "image/svg+xml",
+        );
+        const { data, info } = await sharp(source, {
+          limitInputPixels: 32_000_000,
+        })
+          .rotate()
+          .resize({
+            width: 1920,
+            height: 1080,
+            fit: "inside",
+            withoutEnlargement: true,
           })
-            .rotate()
-            .resize({
-              width: 1920,
-              height: 1080,
-              fit: "inside",
-              withoutEnlargement: true,
-            })
-            .png()
-            .toBuffer({ resolveWithObject: true });
-          return {
-            bytes: data,
-            mime: "image/png",
-            width: info.width,
-            height: info.height,
-          };
-        },
-      );
+          .png()
+          .toBuffer({ resolveWithObject: true });
+        return {
+          bytes: data,
+          mime: "image/png" as const,
+          width: info.width,
+          height: info.height,
+        };
+      };
+      const bytes =
+        format === "pptx"
+          ? await exportPresentationPptx(
+              current.name,
+              current.document,
+              readImage,
+            )
+          : await exportPresentationPages(
+              current.document,
+              format,
+              async (id) => (await readImage(id)).bytes,
+              signal,
+            );
       return { name: current.name, bytes };
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -902,6 +923,8 @@ export class PgPresentations {
           ? "PRESENTATION_EXPORT_LIMIT"
           : "PRESENTATION_EXPORT_FAILED";
       throw new AppError(code, 409);
+    } finally {
+      this.activeInspections--;
     }
   }
 }

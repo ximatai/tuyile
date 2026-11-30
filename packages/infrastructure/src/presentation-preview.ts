@@ -50,6 +50,7 @@ export async function renderPresentationPreview(
 export async function inspectPresentationPreview(
   input: PresentationRenderInput,
   previews: ReadonlyMap<string, Uint8Array>,
+  output: "preview" | "png" = "preview",
 ) {
   const issues: PresentationRenderIssue[] = [];
   const { background, elements } = layoutPresentationSlide(
@@ -57,7 +58,8 @@ export async function inspectPresentationPreview(
     input.page,
     input,
   );
-  const scale = 72;
+  const density = output === "png" ? 2 : 1;
+  const scale = 72 * density;
   const width = Math.round(presentationSize.width * scale);
   const height = Math.round(presentationSize.height * scale);
   const layers: OverlayOptions[] = [];
@@ -84,8 +86,8 @@ export async function inspectPresentationPreview(
       const drawing = presentationChartDrawing(
         element.data,
         element.type,
-        box.w,
-        box.h,
+        box.w / density,
+        box.h / density,
         element.appearance,
       );
       const axis = drawing.axis;
@@ -99,6 +101,10 @@ export async function inspectPresentationPreview(
           (line) =>
             `<polyline points="${line.points.map((point) => point.join(",")).join(" ")}" fill="none" stroke="#${line.color}" stroke-width="${drawing.lineWidth}"/>`,
         ),
+        ...drawing.legend.map(
+          (item) =>
+            `<rect x="${item.x}" y="${item.y - 7}" width="7" height="7" fill="#${item.color}"/><text x="${item.x + 10}" y="${item.y}" font-size="9" textLength="${item.textWidth}" lengthAdjust="spacingAndGlyphs">${xml(item.name)}</text>`,
+        ),
         ...drawing.ticks.map(
           (item) =>
             `<text x="${item.x}" y="${item.y}" text-anchor="end" dominant-baseline="middle" font-size="9" fill="#1F3852">${xml(item.label)}</text>`,
@@ -110,7 +116,7 @@ export async function inspectPresentationPreview(
       ];
       layers.push({
         input: Buffer.from(
-          `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}">${marks.join("")}</svg>`,
+          `<svg xmlns="http://www.w3.org/2000/svg" width="${box.w}" height="${box.h}" viewBox="0 0 ${box.w / density} ${box.h / density}">${marks.join("")}</svg>`,
         ),
         left: box.x,
         top: box.y,
@@ -136,9 +142,9 @@ export async function inspectPresentationPreview(
       });
       continue;
     }
-    let fontSize = element.fontSize;
+    let fontSize = element.fontSize * density;
     let lines = splitLines(element.text, box.w / fontSize);
-    while (fontSize > 9 && lines.length * fontSize * 1.16 > box.h) {
+    while (fontSize > 9 * density && lines.length * fontSize * 1.16 > box.h) {
       fontSize--;
       lines = splitLines(element.text, box.w / fontSize);
     }
@@ -148,7 +154,7 @@ export async function inspectPresentationPreview(
       Math.ceil(fontSize * 0.15);
     const excerpt = [...element.text.trim()].slice(0, 48).join("");
     if (paintedHeight > box.h) issues.push({ code: "text-clipped", excerpt });
-    else if (fontSize < element.fontSize * 0.85)
+    else if (fontSize < element.fontSize * density * 0.85)
       issues.push({ code: "text-shrunk", excerpt });
     const anchor =
       element.align === "center"
@@ -172,11 +178,11 @@ export async function inspectPresentationPreview(
       top: box.y,
     });
   }
-  const bytes = await sharp({
+  const canvas = sharp({
     create: { width, height, channels: 3, background: `#${background}` },
-  })
-    .composite(layers)
-    .webp({ quality: 75 })
-    .toBuffer();
+  }).composite(layers);
+  const bytes = await (
+    output === "png" ? canvas.png() : canvas.webp({ quality: 75 })
+  ).toBuffer();
   return { bytes, issues };
 }

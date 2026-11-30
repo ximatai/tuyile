@@ -39,3 +39,5 @@ The Linux image includes Debian fonts-noto-cjk 1:20220127+repack1-1 (Noto CJK, S
 The Model Context Protocol TypeScript SDK uses MIT terms. See [its retained notice](licenses/modelcontextprotocol-sdk-MIT.txt).
 
 PPTX export uses [PptxGenJS 4.0.1](https://github.com/gitbrent/PptxGenJS), distributed under MIT. Its [upstream notice](licenses/pptxgenjs-MIT.txt) and the installed package and transitive dependencies’ notices are retained.
+
+PDF export uses pdf-lib 1.17.1 under the [MIT license](licenses/pdf-lib-MIT.txt).

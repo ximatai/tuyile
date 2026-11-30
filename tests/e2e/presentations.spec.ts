@@ -1,3 +1,4 @@
+import { PDFDocument } from "pdf-lib";
 import { test, expect } from "@playwright/test";
 import { unzipSync, strFromU8 } from "fflate";
 import { readFile } from "node:fs/promises";
@@ -454,6 +455,96 @@ test("generates visual drafts for a deck and adopts a native rebuild for just on
 
   const target = cards.filter({ hasText: "主要内容" });
   await target.click();
+  await page.getByRole("button", { name: "基于当前视觉稿改图" }).click();
+  const revise = page.getByRole("dialog");
+  await revise
+    .getByRole("textbox", { name: "画面需求" })
+    .fill("保留当前构图，加深背景");
+  const sent = page.waitForRequest(
+    (r) => r.url().endsWith("/visuals") && r.method() === "POST",
+  );
+  await revise.getByRole("button", { name: "确认生成 1 页视觉稿" }).click();
+  const edit = (await sent).postDataJSON();
+  expect(edit.editBaseAssetId).toBe(edit.referenceIds[0]);
+  await page
+    .getByRole("button", { name: "采用为整页视觉稿", exact: true })
+    .click();
+  await page.getByRole("button", { name: "局部转为可编辑" }).click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("抽取指标文字图层");
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "抽取指标文字图层" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await page.getByRole("button", { name: "编排本页图层" }).click();
+  const layers = page.getByRole("dialog", { name: "编排本页图层" });
+  await layers.getByRole("textbox", { name: "图层文字" }).fill("审定指标");
+  const handle = await layers
+    .getByRole("button", { name: "移动图层 1" })
+    .boundingBox();
+  expect(handle).toBeTruthy();
+  await page.mouse.move(handle!.x + 10, handle!.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(handle!.x + 46, handle!.y + 10, { steps: 4 });
+  await page.mouse.up();
+  const left = layers.getByRole("spinbutton", { name: "左边距" });
+  expect(Number(await left.inputValue())).toBeGreaterThan(10);
+  await left.fill("28");
+  await layers.getByRole("button", { name: "应用图层修改" }).click();
+  await page
+    .getByRole("button", { name: "交给 Agent 改", exact: true })
+    .click();
+  await page
+    .getByRole("textbox", { name: "汇报目标或修改要求" })
+    .fill("复用我修改的指标位置");
+  await page.getByRole("button", { name: "请 Agent 修改本页" }).click();
+  await page
+    .locator(".presentation-job")
+    .filter({ hasText: "复用我修改的指标位置" })
+    .getByRole("button", { name: "查看方案" })
+    .click();
+  await page.getByRole("button", { name: "采用方案" }).click();
+  await page.getByRole("button", { name: "导出 PPTX", exact: true }).click();
+  const delivery = page.getByRole("dialog", { name: "交付检查" });
+  const revisions = new Set<string>();
+  for (const [button, ext] of [
+    ["下载 PPTX", "pptx"],
+    ["下载 PDF", "pdf"],
+    ["下载逐页 PNG", "zip"],
+  ]) {
+    const request = page.waitForRequest((r) =>
+      /\/(pptx|images|pdf)\?revision=\d+$/.test(r.url()),
+    );
+    const ready = page.waitForEvent("download");
+    await page.getByRole("button", { name: new RegExp(button + "$") }).click();
+    revisions.add(new URL((await request).url()).searchParams.get("revision")!);
+    const file = test.info().outputPath("layered." + ext);
+    await (await ready).saveAs(file);
+    const bytes = await readFile(file);
+    if (ext === "pdf") {
+      const pdf = await PDFDocument.load(bytes);
+      expect(pdf.getPages().map((p) => p.getSize())).toEqual(
+        Array(2).fill({ width: 960, height: 540 }),
+      );
+    } else if (ext === "pptx")
+      expect(strFromU8(unzipSync(bytes)["ppt/slides/slide2.xml"])).toContain(
+        "审定指标",
+      );
+    else {
+      const pages = unzipSync(bytes);
+      expect(Object.keys(pages)).toEqual(["slide-01.png", "slide-02.png"]);
+      expect(await sharp(pages["slide-02.png"]).metadata()).toMatchObject({
+        width: 1920,
+        height: 1080,
+      });
+    }
+  }
+  expect(revisions.size).toBe(1);
+  await delivery.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: "核对本页视觉稿" }).click();
   await page.getByRole("button", { name: "请 Agent 核对本页" }).click();
   await page

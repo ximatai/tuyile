@@ -35,7 +35,7 @@ const messages: Record<string, string> = {
   PRESENTATION_PAGE_OUTPUT_ASPECT:
     "模型返回的结果与 16:9 比例不符，请重试或更换图片模型。",
   PRESENTATION_PAGE_ASPECT: "整页视觉稿需要 16:9 的输出尺寸。",
-  PRESENTATION_RENDER_BUSY: "当前渲染检查较多，请稍后重试。",
+  PRESENTATION_RENDER_BUSY: "当前渲染与导出任务较多，请稍后重试。",
   PRESENTATION_EXPRESSION_VISUAL:
     "此页有可编辑的重点内容或图片证据，可先请 Agent 调整页面表达。",
   PRESENTATION_CHART_VISUAL: "此页使用可编辑图表。需要配图时请先调整该页内容。",
@@ -47,7 +47,7 @@ const messages: Record<string, string> = {
   PRESENTATION_VISUAL_UNAVAILABLE: "本次任务没有可采用的配图。",
   PRESENTATION_EMPTY: "文稿还没有可导出的页面。",
   PRESENTATION_EXPORT_LIMIT: "演示文稿图片超过导出容量，请减少图片后再试。",
-  PRESENTATION_EXPORT_FAILED: "PPTX 导出失败，请检查图片可用性后重试。",
+  PRESENTATION_EXPORT_FAILED: "演示文稿导出失败，请检查图片可用性后重试。",
   PRESENTATION_DRAFT_UNAVAILABLE: "这次 Agent 任务尚未生成可采用的页面。",
   PRESENTATION_DRAFT_INVALID: "方案中的页面或素材引用无效，请检查后重新规划。",
   PROJECT_BUSY: "项目仍有活动或待核验任务，请等待处理完成后再删除。",

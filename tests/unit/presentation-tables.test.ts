@@ -228,3 +228,31 @@ it("counts both protected sources before a slide revision can be adopted", async
     ),
   ).toEqual([]);
 });
+
+it("labels each series and supplies a numerical scale for charts without explicit styling", async () => {
+  const { presentationChartDrawing } = await import("@tuyile/contracts");
+  const chart = presentationChartDrawing(
+    {
+      labels: ["一月", "二月"],
+      series: [
+        { name: "实际", values: [12, 25] },
+        { name: "预计", values: [17, 22] },
+      ],
+    },
+    "line",
+    320,
+    180,
+  );
+  expect(chart.legend.map(({ name, color }) => [name, color])).toEqual([
+    ["实际", chart.lines[0].color],
+    ["预计", chart.lines[1].color],
+  ]);
+  expect(chart.ticks.map(({ label }) => label)).toEqual([
+    "0",
+    "5",
+    "10",
+    "15",
+    "20",
+    "25",
+  ]);
+});
