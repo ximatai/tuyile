@@ -150,6 +150,7 @@ export function needsTextureRepair(region: PresentationNativeRegion) {
   );
 }
 
+export const deliveryMetricsBox = { x: 0, y: 26, w: 100, h: 32 };
 export const deliveryHeadingBox = { x: 0, y: 0, w: 100, h: 15 };
 export const deliveryEvidenceBox = { x: 53, y: 19, w: 44, h: 67 };
 const deliveryText = z.object({
@@ -175,10 +176,12 @@ export function protectedVisualBoxes(slide: {
   expression?: SlideExpression;
   deliveryText?: z.infer<typeof deliveryText>;
   protectedVisual?: true;
+  nativeMetrics?: true;
 }) {
   if (!slide.protectedVisual) return [];
   return [
     ...(slide.deliveryText ? [deliveryHeadingBox] : []),
+    ...(slide.nativeMetrics ? [deliveryMetricsBox] : []),
     ...(hasDeliveryEvidence(slide) ? [deliveryEvidenceBox] : []),
   ];
 }
@@ -203,6 +206,7 @@ export const presentationSlide = slideContent.extend({
   y: materialBase.shape.y,
   fullPageSourceId: z.uuid().optional(),
   protectedVisual: z.literal(true).optional(),
+  nativeMetrics: z.literal(true).optional(),
   locked: z.boolean().optional(),
 });
 
@@ -289,6 +293,15 @@ export const presentationDocument = z
           code: "custom",
           path: ["slides", index, "deliveryText"],
           message: "Delivery text must quote a linked text source verbatim",
+        });
+      if (
+        slide.nativeMetrics &&
+        (!slide.protectedVisual || slide.expression?.focus?.kind !== "metrics")
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["slides", index, "nativeMetrics"],
+          message: "Expected protected table metrics",
         });
       if (slide.protectedVisual && !fullPage)
         ctx.addIssue({
@@ -607,7 +620,7 @@ export const presentationRenderInput = z.object({
   slide: presentationSlide,
   page: z.number().int().min(1).max(30),
   style: style.optional(),
-  materials: z.array(presentationMaterial).max(7),
+  materials: z.array(presentationMaterial).max(8),
 });
 export type PresentationRenderInput = z.infer<typeof presentationRenderInput>;
 
@@ -652,6 +665,7 @@ export function presentationPageRenderInput(
       if (slide.fullPageSourceId)
         return (
           item.id === slide.fullPageSourceId ||
+          (slide.nativeMetrics && data.has(item.id)) ||
           (slide.protectedVisual &&
             hasDeliveryEvidence(slide) &&
             (item.id === slide.imageSourceId || item.id === followUp)) ||
@@ -790,7 +804,7 @@ function selectionMatchesBox(selection: RegionBox, box: RegionBox) {
   );
   return width * height >= (box.w * box.h) / 2;
 }
-function regionsOverlap(a: RegionBox, b: RegionBox) {
+export function regionsOverlap(a: RegionBox, b: RegionBox) {
   return (
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
   );

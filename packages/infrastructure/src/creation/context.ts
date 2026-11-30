@@ -159,7 +159,9 @@ export class PgCreationContext {
               ...("repairTexture" in r.input &&
                 r.input.repairTexture && { repairTexture: true as const }),
               ...(r.input.pageVisualSnapshot?.deliveryProtectionVersion ===
-                1 && { deliveryProtection: true as const }),
+                2 && { nativeMetrics: true as const }),
+              ...((r.input.pageVisualSnapshot?.deliveryProtectionVersion ??
+                0) >= 1 && { deliveryProtection: true as const }),
               ...("visualKind" in r.input &&
                 r.input.visualKind && { visualKind: r.input.visualKind }),
             },

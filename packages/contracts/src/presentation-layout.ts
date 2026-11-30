@@ -6,6 +6,7 @@ import {
   needsTextureRepair,
   readPresentationChart,
   deliveryHeadingBox,
+  deliveryMetricsBox,
   deliveryEvidenceBox,
   hasDeliveryEvidence,
 } from "./presentation.js";
@@ -156,6 +157,20 @@ export function layoutPresentationSlide(
             h: 0.78,
           },
         });
+    }
+    if (slide.nativeMetrics) {
+      elements.push(
+        {
+          kind: "fill",
+          color: palette.light,
+          box: slideBoxFromPercent(deliveryMetricsBox),
+        },
+        ...(layoutEvidenceFocus(
+          { ...slide, body: [] },
+          design?.materials ?? [],
+          palette,
+        ) ?? []),
+      );
     }
     if (slide.protectedVisual && slide.deliveryText) {
       const box = slideBoxFromPercent(deliveryHeadingBox);

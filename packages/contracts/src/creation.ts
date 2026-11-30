@@ -141,6 +141,7 @@ export interface ImageTask {
     visualKind?: "full-page";
     repairTexture?: true;
     deliveryProtection?: true;
+    nativeMetrics?: true;
   };
   requestKey: string;
   state:

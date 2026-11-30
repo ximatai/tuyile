@@ -1878,6 +1878,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                                   ? JSON.parse(value)
                                   : undefined,
                                 protectedVisual: undefined,
+                                nativeMetrics: undefined,
                                 fullPageSourceId: undefined,
                                 nativeRegions: undefined,
                               }
@@ -1905,6 +1906,11 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                           busy ||
                           !!activeSlide.locked ||
                           activeSlide.deliveryText?.sourceId === id ||
+                          (activeSlide.nativeMetrics &&
+                            activeSlide.expression?.focus?.kind === "metrics" &&
+                            activeSlide.expression.focus.cells.some(
+                              (cell) => cell.sourceId === id,
+                            )) ||
                           (activeSlide.protectedVisual &&
                             hasDeliveryEvidence(activeSlide) &&
                             id === activeSlide.imageSourceId)
@@ -2194,6 +2200,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                               ),
                               protectedVisual:
                                 task.presentation?.deliveryProtection,
+                              nativeMetrics: task.presentation?.nativeMetrics,
                             }}
                             page={Math.max(
                               1,
@@ -2228,6 +2235,7 @@ function Workspace({ id, csrfToken }: { id: string; csrfToken: string }) {
                               ...page,
                               fullPageSourceId: undefined,
                               protectedVisual: undefined,
+                              nativeMetrics: undefined,
                             }}
                             page={Math.max(
                               1,

@@ -2,6 +2,8 @@ import {
   describeSlideEvidence,
   deliveryEvidenceBox,
   deliveryHeadingBox,
+  deliveryMetricsBox,
+  regionsOverlap,
   hasDeliveryEvidence,
   needsTextureRepair,
   readExpressionCell,
@@ -14,6 +16,19 @@ function useProtectedLayout(page: PresentationSlide) {
   return !page.nativeRegions?.length || !!page.protectedVisual;
 }
 
+function protectMetrics(page: PresentationSlide) {
+  return (
+    useProtectedLayout(page) &&
+    page.expression?.focus?.kind === "metrics" &&
+    !page.nativeRegions?.some(
+      (region) =>
+        regionsOverlap(region.box, deliveryMetricsBox) ||
+        (region.sourceBox &&
+          regionsOverlap(region.sourceBox, deliveryMetricsBox)),
+    )
+  );
+}
+
 export function fullPageVisualState(
   document: PresentationDocument,
   page: PresentationSlide,
@@ -23,7 +38,11 @@ export function fullPageVisualState(
     return material?.kind === "image" ? material.assetId : null;
   };
   return {
-    deliveryProtectionVersion: useProtectedLayout(page) ? 1 : 0,
+    deliveryProtectionVersion: protectMetrics(page)
+      ? 2
+      : useProtectedLayout(page)
+        ? 1
+        : 0,
     fullPageSourceId: page.fullPageSourceId ?? null,
     imageSourceId: page.imageSourceId ?? null,
     fullPageAssetId: assetId(page.fullPageSourceId),
@@ -77,6 +96,11 @@ export function fullPageVisualPrompt(
     ...(useProtectedLayout(page) && hasDeliveryEvidence(page)
       ? [
           `区域 ${JSON.stringify(deliveryEvidenceBox)} 是放置原始证据图的预留区域（以页面百分比计量，左上为原点）。平台叠加截图及图注。标题、正文、图例、线条和装饰全部收在左栏（从左边缘到页面宽度的 48%），右侧从顶到底只延续背景底色或纹理。不要画预留框、卡片、描边、投影、占位标签、跨栏页脚或通栏横幅。不要重画界面、按钮或截图内文字。`,
+        ]
+      : []),
+    ...(protectMetrics(page)
+      ? [
+          `页面高度 26% 到 58% 的整宽区域由系统写入原表指标和名称。此横带只延续背景，不画框或文字；在上方排标题，下方排解释，不要重复指标卡。`,
         ]
       : []),
     ...(useProtectedLayout(page) && page.deliveryText

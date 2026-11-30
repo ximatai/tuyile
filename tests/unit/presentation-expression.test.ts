@@ -253,3 +253,25 @@ it("keeps the main screenshot's evidence scope as editable slide text", () => {
     ),
   ).toBe(false);
 });
+
+it("renders protected metrics from the table in a composed page and its review snapshot", () => {
+  const page = {
+    ...document.slides[0],
+    fullPageSourceId: imageId,
+    protectedVisual: true as const,
+    nativeMetrics: true as const,
+  };
+  const snapshot = presentationPageRenderInput(document, page, 1);
+  const rendered = layoutPresentationSlide(page, 1, snapshot);
+  expect(rendered.elements).toContainEqual(
+    expect.objectContaining({ kind: "text", text: "78%" }),
+  );
+  const legacy = layoutPresentationSlide(
+    { ...page, nativeMetrics: undefined },
+    1,
+    snapshot,
+  );
+  expect(legacy.elements.filter((item) => item.kind === "text")).toHaveLength(
+    0,
+  );
+});
